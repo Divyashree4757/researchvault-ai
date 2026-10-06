@@ -49,3 +49,19 @@ export const MODEL_NAME = { funded: 'Funded', stipend: 'Stipend / honorarium', k
 export const parseCoi = text => (text || '').split('\n').map(l => l.trim()).filter(Boolean)
   .map(l => { const i = l.search(/[:—-]/); return i > 0 ? { org: l.slice(0, i).trim(), reason: l.slice(i + 1).trim() } : { org: l, reason: '' } })
 export const coiText = list => (list || []).map(c => `${c.org}: ${c.reason}`).join('\n')
+
+// Downloads a protected file (watermarked per viewer) and saves it.
+export async function download(path, fallback = 'download') {
+  const res = await fetch('/api' + path, { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+  if (!res.ok) {
+    let msg = `Download failed (${res.status})`
+    try { msg = (await res.json()).detail || msg } catch { /* not JSON */ }
+    throw new Error(msg)
+  }
+  const blob = await res.blob()
+  const name = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/)?.[1] || fallback
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a'); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
+  return { name, copyId: res.headers.get('X-Copy-Id') }
+}

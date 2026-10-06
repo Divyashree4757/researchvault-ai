@@ -114,3 +114,109 @@ def find_injection(text: str):
         if m:
             return m.group(0)
     return None
+
+
+# ---------- per-viewer copy IDs and invisible fingerprints (PoC leak tracing) ----------
+ZW0, ZW1, ZWM = "​", "‌", "⁠"   # zero-width space / non-joiner / word joiner
+
+
+def copy_id(kind: str, project_id: int, user_id: int, alias: str) -> str:
+    tag = (alias or "X").replace("Student ", "").replace("Expert ", "").replace(" ", "")[:3].upper() or "X"
+    return f"COPY-{tag}-{hashlib.sha256(f'{kind}:{project_id}:{user_id}'.encode()).hexdigest()[:4].upper()}"
+
+
+def zw_encode(s: str) -> str:
+    bits = "".join(f"{b:08b}" for b in s.encode())
+    return ZWM + "".join(ZW1 if c == "1" else ZW0 for c in bits) + ZWM
+
+
+def zw_decode_all(text: str):
+    out = []
+    for chunk in re.findall(ZWM + "([" + ZW0 + ZW1 + "]+)" + ZWM, text or ""):
+        bits = "".join("1" if c == ZW1 else "0" for c in chunk)
+        try:
+            out.append(bytes(int(bits[i:i + 8], 2) for i in range(0, len(bits) - len(bits) % 8, 8)).decode())
+        except (ValueError, UnicodeDecodeError):
+            pass
+    return out
+
+
+COPY_RE = re.compile(r"COPY-[A-Z0-9]{1,3}-[0-9A-F]{4}")
+
+
+def find_copy_ids(text: str):
+    """Returns (visible ids, invisible ids) found in a leaked text."""
+    visible = sorted(set(COPY_RE.findall(text or "")))
+    hidden = sorted({c for c in zw_decode_all(text) if COPY_RE.fullmatch(c)})
+    return visible, hidden
+
+
+def watermarked_dataset(project_id: int, user_id: int, cid: str, alias: str, issued: str) -> str:
+    """CSV copy: a visible watermark header, the copy ID hidden with zero-width characters inside data cells,
+    and two trap rows that exist only in this copy. Stripping the header leaves the other two marks."""
+    t1, t2 = trap_ids(project_id, user_id)
+    rows = list(BASE_ROWS)
+    rows.insert(4, (t1, "left", 1))
+    rows.insert(9, (t2, "right", 3))
+    mark = zw_encode(cid)
+    head = [f"# RESEARCHVAULT AI · CONFIDENTIAL DATASET COPY",
+            f"# Project RV-{project_id:03d} · Viewer {alias} · Copy ID {cid} · Issued {issued}",
+            "# Every copy is fingerprinted and every download is logged. Do not share."]
+    body = ["image_id,eye,dr_grade"] + [f"{a},{b + (mark if i % 5 == 2 else '')},{c}" for i, (a, b, c) in enumerate(rows)]
+    return "\n".join(head + body)
+
+
+# ---------- AI-content analysis (heuristic PoC; it cannot prove who or what wrote a text) ----------
+AI_PHRASES = ["delve", "it is important to note", "in conclusion", "furthermore", "moreover", "overall,", "plays a crucial role",
+              "a comprehensive", "leverage", "robust", "seamless", "in today's", "additionally", "ensure that", "various",
+              "enhance", "notably", "in summary", "valuable insights", "landscape", "pivotal", "utilize", "it is worth noting",
+              "crucial", "a wide range of", "significantly", "holistic", "streamline"]
+LEVELS = {"none": (0, 0), "low": (1, 30), "medium": (31, 60), "high": (61, 100)}
+
+
+def level_for(ai_pct: int) -> str:
+    return next(k for k, (lo, hi) in LEVELS.items() if lo <= ai_pct <= hi)
+
+
+def ai_content(text: str, declared: str, agent_assisted: bool):
+    """Combines several weak signals into a likelihood. It never decides anything: a mismatch with the
+    author's declaration only asks a human to review."""
+    words = re.findall(r"[A-Za-z']+", text or "")
+    n = len(words)
+    sents = [s for s in re.split(r"(?<=[.!?])\s+", (text or "").strip()) if len(s.split()) >= 3]
+    signals, score = [], 0.0
+    if len(sents) >= 3:
+        lens = [len(s.split()) for s in sents]
+        mean = sum(lens) / len(lens)
+        cv = math.sqrt(sum((x - mean) ** 2 for x in lens) / len(lens)) / mean if mean else 1
+        if cv < 0.35:
+            score += 30 * (0.35 - cv) / 0.35 + 10
+            signals.append(f"Unusually uniform sentence length (variation {cv:.2f})")
+    low = (text or "").lower()
+    hits = [p for p in AI_PHRASES if p in low]
+    if hits:
+        score += min(35, 12 * len(hits) * (100 / max(n, 40)))
+        signals.append("AI-typical phrasing: " + ", ".join(f"“{h}”" for h in hits[:5]))
+    if n >= 40 and not re.search(r"\b(we|i|our|my|us)\b", low):
+        score += 10
+        signals.append("Impersonal text with no first person")
+    if n >= 40 and not re.search(r"\b\w+'(t|s|re|ve|ll|d)\b", low):
+        score += 5
+        signals.append("No contractions")
+    avg = sum(len(w) for w in words) / n if n else 0
+    if avg > 5.6:
+        score += 8
+        signals.append(f"Long average word length ({avg:.1f} letters)")
+    likelihood = round(min(0.95, max(0.03, 1 / (1 + math.exp(-(score - 30) / 9)))), 2)  # never claims certainty
+    if n < 25:
+        likelihood = round(min(likelihood, 0.5), 2)
+    confidence = "Low" if n < 60 else "Medium"
+    signals.append(f"Heuristic classifier (PoC): {round(likelihood * 100)}% from {n} words")
+    if agent_assisted:
+        signals.append("Agent action log: this work came from an approved agent output")
+    signals.append(f"Declared AI assistance: {declared.title()}")
+    review = likelihood >= 0.6 and declared in ("none", "low") and not agent_assisted
+    return {"likelihood": likelihood, "confidence": confidence, "signals": signals,
+            "review": "required" if review else "not_needed",
+            "status": ("Human review required: the analysis suggests more AI help than declared. No penalty is applied."
+                       if review else "Consistent with the declaration")}

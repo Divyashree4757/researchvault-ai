@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react'
-import { Sparkles, Users, Check, Bot, FileText } from 'lucide-react'
+import { Sparkles, Users, Check, Bot, FileText, UserCheck, X, HelpCircle, ShieldCheck, ShieldAlert } from 'lucide-react'
 import { api, inr, isPaid } from '../../api.js'
 import { useApp, Btn, Pill, useAction, Alert, Why } from '../../ui.jsx'
 import { openResume, ResumeInsights } from '../Profile.jsx'
 
 const ST = { recommended: ['Recommended', 'ok'], not_recommended: ['Not recommended', ''], blocked: ['Blocked: conflict', 'bad'],
-  selected: ['Selected', 'navy'], not_selected: ['Not selected', ''], applied: ['Applied', ''], exited: ['Exited', 'warn'] }
+  selected: ['Selected', 'navy'], not_selected: ['Not selected', ''], applied: ['Applied', ''], exited: ['Exited', 'warn'], proposed: ['Awaiting expert review', 'warn'] }
 
 export default function Team({ p, me }) {
   const { toast } = useApp()
@@ -15,7 +15,7 @@ export default function Team({ p, me }) {
   const sponsor = me.is_sponsor
   const scope = p.scope
   const matched = p.team.some(t => t.match_score != null)
-  const confirmed = p.team.some(t => t.status === 'selected')
+  const confirmed = p.team.some(t => t.status === 'selected' || t.status === 'proposed')
   useEffect(() => {
     setPick(p.team.filter(t => t.status === 'recommended' || t.status === 'selected').map(t => t.user_id))
   }, [p])
@@ -87,10 +87,75 @@ export default function Team({ p, me }) {
           </div>)}
         {sponsor && !confirmed && matched && (
           <div className="row"><Btn kind="gold" icon={Check} busy={busy} as="sponsor" disabled={!pick.length}
-            onClick={() => run(() => api(`/projects/${p.id}/team`, { method: 'POST', body: { user_ids: pick } }), 'Team confirmed. Others were told they were not selected.')}>
-            Confirm team ({pick.length})</Btn><span className="small muted">Names and colleges stay hidden until the Fair Swap.</span></div>
+            onClick={() => run(() => api(`/projects/${p.id}/team`, { method: 'POST', body: { user_ids: pick } }), r => r.awaiting_expert ? `Team proposed. The expert lead now reviews ${r.awaiting_expert} student(s).` : 'Team confirmed.')}>
+            Propose team ({pick.length})</Btn><span className="small muted">The expert lead then approves each student, blind. Names and colleges stay hidden until the Fair Swap.</span></div>
         )}
       </div>
+      {p.team.some(t => t.expert_review) && <ExpertReview p={p} me={me} run={run} busy={busy} />}
+    </div>
+  )
+}
+
+const REASONS = [['skill_mismatch', 'Skill mismatch'], ['conflict', 'Conflict of interest'], ['capacity', 'Capacity issue'], ['eligibility', 'Eligibility issue'], ['other', 'Other']]
+const REVIEW = { pending: ['Waiting for the expert', 'warn'], approved: ['Approved by expert', 'ok'], rejected: ['Rejected by expert', 'bad'], needs_review: ['Sent back to sponsor', 'warn'] }
+
+// Second approval layer: the expert lead reviews each proposed student blind (alias, skills, match, reason, conflict check).
+function ExpertReview({ p, me, run, busy }) {
+  const isExpert = me.kind === 'expert' && me.member_status === 'selected'
+  const [form, setForm] = useState({})
+  const rows = p.team.filter(t => t.kind === 'student' && t.expert_review)
+  const set = (id, v) => setForm({ ...form, [id]: { ...(form[id] || {}), ...v } })
+  return (
+    <div className="card stack">
+      <h3><UserCheck size={16} />3. Expert review of the proposed team <small>AI ranks · sponsor proposes · expert approves · ledger records</small></h3>
+      {isExpert && rows.some(t => t.expert_review === 'pending') && <Alert tone="info" title="You see aliases, skills and match only">Names, colleges and resumes stay hidden so your decision is about fit, not identity.</Alert>}
+      {rows.map(t => {
+        const f = form[t.user_id] || {}
+        const [label, tone] = REVIEW[t.expert_review] || [t.expert_review, '']
+        return (
+          <div key={t.user_id} className="xr">
+            <div className="row between">
+              <div><b>{t.name}</b> <span className="small muted">· {t.match_score}% match</span></div>
+              <Pill tone={tone}>{label}</Pill>
+            </div>
+            <div className="grid g3" style={{ gap: 10 }}>
+              <div><div className="eyebrow">Skills</div><span className="small">{t.skills.join(', ') || '–'}</span></div>
+              <div><div className="eyebrow">AI reason</div><span className="small">{t.reason || '–'}</span></div>
+              <div><div className="eyebrow">Conflict of interest</div>{t.why?.conflict ? <Pill tone="bad" icon={ShieldAlert}>{t.why.conflict}</Pill> : <Pill tone="ok" icon={ShieldCheck}>Clear</Pill>}</div>
+            </div>
+            {t.expert_reason && <div className="small"><span className="muted">Expert's reason: </span>{t.expert_reason}{t.expert_note ? ` · ${t.expert_note}` : ''}</div>}
+            {isExpert && t.expert_review === 'pending' && (
+              <div className="stack" style={{ gap: 8 }}>
+                <div className="row">
+                  <Btn kind="gold" icon={Check} busy={busy} as="expert" onClick={() => run(() => api(`/projects/${p.id}/members/${t.user_id}/expert-review`, { method: 'POST', body: { decision: 'approve', note: f.note || '' } }),
+                    r => `${t.name} approved${r.team_final ? '. The team is final; members can accept the charter.' : ''}`)}>Approve</Btn>
+                  <Btn icon={HelpCircle} busy={busy} onClick={() => set(t.user_id, { mode: f.mode === 'query' ? '' : 'query' })}>Request review</Btn>
+                  <Btn kind="danger" icon={X} busy={busy} onClick={() => set(t.user_id, { mode: f.mode === 'reject' ? '' : 'reject' })}>Reject</Btn>
+                </div>
+                {f.mode === 'reject' && (
+                  <div className="row" style={{ alignItems: 'flex-end' }}>
+                    <div className="field" style={{ width: 210 }}><label htmlFor={'rr-' + t.user_id}>Reason</label>
+                      <select id={'rr-' + t.user_id} className="input" value={f.reason || ''} onChange={e => set(t.user_id, { reason: e.target.value })}>
+                        <option value="">Choose…</option>{REASONS.map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+                    <div className="field" style={{ flex: 1, minWidth: 200 }}><label htmlFor={'rn-' + t.user_id}>Note{f.reason === 'other' ? ' (required)' : ''}</label>
+                      <input id={'rn-' + t.user_id} className="input" value={f.note || ''} onChange={e => set(t.user_id, { note: e.target.value })} /></div>
+                    <Btn kind="primary" busy={busy} disabled={!f.reason || (f.reason === 'other' && !(f.note || '').trim())}
+                      onClick={() => run(() => api(`/projects/${p.id}/members/${t.user_id}/expert-review`, { method: 'POST', body: { decision: 'reject', reason: f.reason, note: f.note || '' } }), `${t.name} rejected with a reason; recorded in the ledger`)}>Confirm rejection</Btn>
+                  </div>)}
+                {f.mode === 'query' && (
+                  <div className="row" style={{ alignItems: 'flex-end' }}>
+                    <div className="field" style={{ flex: 1 }}><label htmlFor={'rq-' + t.user_id}>What should the sponsor look at again?</label>
+                      <input id={'rq-' + t.user_id} className="input" value={f.note || ''} onChange={e => set(t.user_id, { note: e.target.value })} /></div>
+                    <Btn kind="primary" busy={busy} disabled={!(f.note || '').trim()} onClick={() => run(() => api(`/projects/${p.id}/members/${t.user_id}/expert-review`, { method: 'POST', body: { decision: 'request_review', note: f.note } }), 'Sent back to the sponsor')}>Send to sponsor</Btn>
+                  </div>)}
+              </div>)}
+            {me.is_sponsor && t.expert_review === 'needs_review' && t.status === 'proposed' && (
+              <div className="row">
+                <Btn busy={busy} as="sponsor" onClick={() => run(() => api(`/projects/${p.id}/members/${t.user_id}/sponsor-recheck`, { method: 'POST', body: { keep: true } }), 'Asked the expert to review again')}>Keep proposing: ask the expert again</Btn>
+                <Btn kind="danger" busy={busy} onClick={() => run(() => api(`/projects/${p.id}/members/${t.user_id}/sponsor-recheck`, { method: 'POST', body: { keep: false } }), 'Candidate dropped')}>Drop candidate</Btn>
+              </div>)}
+          </div>)
+      })}
     </div>
   )
 }

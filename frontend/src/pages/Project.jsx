@@ -11,8 +11,9 @@ import Sprints from './project/Sprints.jsx'
 import Workspace from './project/Workspace.jsx'
 import LedgerView from './project/LedgerView.jsx'
 import Proof from './project/Proof.jsx'
+import AgentTeam from './project/AgentTeam.jsx'
 
-const TABS = [['overview', 'Overview'], ['team', 'Scope and team'], ['charter', 'Charter'], ['sprints', 'Sprints and escrow'], ['workspace', 'Workspace'], ['ledger', 'Ledger'], ['proof', 'Proof ✦']]
+const TABS = [['overview', 'Overview'], ['team', 'Scope and team'], ['charter', 'Charter'], ['sprints', 'Sprints and escrow'], ['workspace', 'Workspace'], ['agents', 'AI team'], ['ledger', 'Ledger'], ['proof', 'Proof ✦']]
 
 function seeChips(p) {
   const me = p.me
@@ -82,6 +83,7 @@ export default function Project({ id, tab }) {
       {tab === 'sprints' && <Sprints {...props} />}
       {tab === 'workspace' && <Workspace {...props} />}
       {tab === 'proof' && <Proof {...props} />}
+      {tab === 'agents' && <AgentTeam {...props} />}
       {tab === 'ledger' && <LedgerView projectId={p.id} canTamper={me.role === 'admin'} canAccess={me.role === 'admin' || me.is_sponsor} />}
     </>
   )

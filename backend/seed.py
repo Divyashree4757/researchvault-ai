@@ -170,7 +170,8 @@ def seed():
         seq = ledger.append(p2, "CONTRIBUTION", ids[name], "{u:%d}: %s (Human 100%% · AI 0%%)" % (ids[name], title),
                             owner=ids[name], file_hash=c_hash, human=100, ai=0)
         run("INSERT INTO contributions (project_id,milestone_id,owner_id,title,content,file_hash,human_pct,ai_pct,similarity,sim_status,ledger_seq,created_at) "
-            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (p2, m2, ids[name], title, content, c_hash, 100, 0, 0.05, "ok", seq, t))
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", (p2, m2, ids[name], title, content, c_hash, 100, 0, 0.05, "ok", seq,
+                                                  "2026-09-2%d 1%d:20:00" % (2 + len(title) % 5, len(name) % 9)))
     ledger.append(p2, "SUBMITTED", ids["Gowri"], "Sprint 1 submitted for review", public=True)
     ledger.append(p2, "REVIEW", ids["Dr. Meera Rao"], "Blind review: Submission A weight 60%, Submission B weight 40%")
     return ids

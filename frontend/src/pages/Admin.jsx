@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { ShieldCheck, Scale, Fingerprint, RotateCcw, UserCheck, GraduationCap, Ban, BadgeCheck } from 'lucide-react'
+import { ShieldCheck, Scale, Fingerprint, RotateCcw, UserCheck, GraduationCap, Ban, BadgeCheck, Radar, ChevronDown, ChevronUp } from 'lucide-react'
 import { api } from '../api.js'
 import { useApp, Btn, Pill, useAction, Alert, Avatar } from '../ui.jsx'
 import { go } from '../App.jsx'
@@ -45,14 +45,22 @@ export default function Admin() {
           <textarea className="input" aria-label="Leaked file text" placeholder="Paste the text of a file found online" value={leak.text} onChange={e => setLeak({ ...leak, text: e.target.value, result: null })} />
           <div className="row">
             <Btn kind="small" busy={busy} onClick={() => api(`/demo/leaked-file/${leak.pid}`).then(r => setLeak({ ...leak, text: r.text, result: null })).catch(e => run(() => Promise.reject(e)))}>Demo: load a leaked file</Btn>
-            <Btn kind="primary" busy={busy} disabled={!leak.text.trim()} onClick={() => run(() => api(`/projects/${leak.pid}/leak-check`, { method: 'POST', body: { text: leak.text } }),
-              r => r.found ? `Traced to ${r.name} (${r.alias})` : 'No trap records found', r => setLeak({ ...leak, result: r }))}>Trace leak</Btn>
+            <label className="btn small" style={{ cursor: 'pointer' }}>Attach leaked file (PDF, CSV, TXT)
+              <input type="file" accept=".pdf,.csv,.txt" style={{ display: 'none' }} onChange={e => { const fl = e.target.files[0]; if (!fl) return
+                const rd = new FileReader(); rd.onload = () => setLeak({ ...leak, file: { name: fl.name, b64: rd.result }, result: null }); rd.readAsDataURL(fl) }} /></label>
+            <Btn kind="primary" busy={busy} disabled={!leak.text.trim() && !leak.file} onClick={() => run(() => api(`/projects/${leak.pid}/leak-check`, { method: 'POST', body: { text: leak.text, file_b64: leak.file?.b64 || '', file_name: leak.file?.name || '' } }),
+              r => r.found ? `Likely source: ${r.name} (${r.alias})` : 'No fingerprint found', r => setLeak({ ...leak, result: r }))}>Trace leak</Btn>
           </div>
+          {leak.file && <span className="small muted">Attached: {leak.file.name}</span>}
           {leak.result && (leak.result.found
-            ? <Alert tone="bad" icon={Fingerprint} title={`Matches the copy issued to ${leak.result.name} (${leak.result.alias})`}>Trap records found: <span className="mono">{leak.result.records.join(', ')}</span>. Logged in the ledger and opened for review.</Alert>
-            : <Alert tone="ok" title="No trap records found in this text." />)}
+            ? <Alert tone="bad" icon={Fingerprint} title={`Likely source: ${leak.result.name} (${leak.result.alias})`}>
+                {leak.result.copy_id && <div>Copy ID <span className="mono">{leak.result.copy_id}</span> · issued {leak.result.issued} · last downloaded {leak.result.downloaded} ({leak.result.downloads} download{leak.result.downloads === 1 ? '' : 's'})</div>}
+                <div>Found: {leak.result.methods.join('; ')}.</div>
+                <div className="small" style={{ marginTop: 4 }}>{leak.result.note} Logged in the ledger.</div></Alert>
+            : <Alert tone="ok" title="No copy ID, invisible fingerprint or trap rows found." />)}
         </div>
       </div>
+      <CollusionMonitor />
       <div className="card stack">
         <h3><Scale size={16} />Disputes <small>decide from charter targets, results and ledger evidence</small></h3>
         {disputes.length === 0 ? <p className="muted" style={{ margin: 0 }}>No disputes.</p> : disputes.map(d => d.kind === 'credit' ? <CreditChallenge key={d.id} d={d} run={run} busy={busy} /> : (
@@ -97,3 +105,59 @@ function CreditChallenge({ d, run, busy }) {
     </div>
   )
 }
+
+// Anti-collusion: finds SUSPICIOUS PATTERNS and asks a human to look. It never declares anyone guilty
+// and never changes credit or payment by itself.
+function CollusionMonitor() {
+  const { tick } = useApp()
+  const [run, busy] = useAction()
+  const [flags, setFlags] = useState([])
+  const [open, setOpen] = useState(null)
+  const [note, setNote] = useState({})
+  useEffect(() => { api('/admin/collusion').then(setFlags).catch(() => {}) }, [tick])
+  const decide = (f, decision) => run(() => api(`/admin/collusion/${f.id}/decide`, { method: 'POST', body: { decision, note: note[f.id] || '' } }),
+    r => `${decision === 'clear' ? 'Flag cleared' : 'Escalated'} and recorded as ledger entry #${r.seq}`)
+  return (
+    <div className="card stack">
+      <div className="row between">
+        <h3 style={{ margin: 0 }}><Radar size={16} />Anti-collusion monitor <small>patterns for human review, never an automatic verdict</small></h3>
+        <Btn kind="primary" icon={Radar} busy={busy} onClick={() => run(() => api('/admin/collusion/scan', { method: 'POST' }),
+          r => `Checked ${r.pairs_checked} pairs; ${r.new_flags} new pattern${r.new_flags === 1 ? '' : 's'} for review`, r => setFlags(r.flags))}>Scan now</Btn>
+      </div>
+      <span className="small muted">Signals: repeated maximum scores or outsized weights from the same reviewer, repeated team approvals, submissions within two minutes of each other, near-identical or highly similar work, both members always on maximum scores.</span>
+      {!flags.length ? <p className="muted small" style={{ margin: 0 }}>No suspicious patterns. Run a scan, or use the stress test to add a synthetic one.</p> : flags.map(f => (
+        <div key={f.id} className={'collusion ' + f.status}>
+          <div className="row between" style={{ alignItems: 'flex-start' }}>
+            <div style={{ minWidth: 0 }}>
+              <div className="row" style={{ gap: 6 }}><AlertTriangleIcon /><b>{f.status === 'open' ? 'SUSPICIOUS PATTERN DETECTED' : f.status === 'escalated' ? 'ESCALATED FOR INVESTIGATION' : 'CLEARED'}</b></div>
+              <div>{f.a.name} ↔ {f.b.name} <span className="small muted">· {f.projects.join(' · ')}</span></div>
+            </div>
+            <div className="stack" style={{ alignItems: 'flex-end', gap: 4 }}>
+              <span className="risk"><b>{f.risk}</b>/100 risk</span>
+              <Pill tone={f.status === 'open' ? 'warn' : f.status === 'escalated' ? 'bad' : 'ok'}>{f.status === 'open' ? 'Human review required' : f.status}</Pill>
+            </div>
+          </div>
+          <div className="meter"><i style={{ width: f.risk + '%', background: f.risk >= 70 ? 'var(--bad)' : 'var(--gold-bright)' }} /></div>
+          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+            <Btn kind="small" onClick={() => setOpen(open === f.id ? null : f.id)}>{open === f.id ? <ChevronUp size={14} /> : <ChevronDown size={14} />}Review evidence</Btn>
+            {f.ledger_seq && <span className="seq-chip">Platform ledger #{f.ledger_seq}</span>}
+          </div>
+          {open === f.id && (
+            <div className="stack" style={{ gap: 8 }}>
+              <ul className="stress-ev">{f.evidence.map((e, i) => <li key={i}>{e}</li>)}</ul>
+              {f.note && <div className="small muted">Decision note: {f.note}</div>}
+              {f.status !== 'cleared' && (
+                <>
+                  <input className="input" aria-label="What you checked" placeholder="What you checked and why (required, recorded in the ledger)" value={note[f.id] || ''} onChange={e => setNote({ ...note, [f.id]: e.target.value })} />
+                  <div className="row">
+                    <Btn icon={BadgeCheck} busy={busy} disabled={!(note[f.id] || '').trim()} onClick={() => decide(f, 'clear')}>Clear flag</Btn>
+                    {f.status !== 'escalated' && <Btn kind="danger" icon={Ban} busy={busy} disabled={!(note[f.id] || '').trim()} onClick={() => decide(f, 'escalate')}>Escalate</Btn>}
+                  </div>
+                </>)}
+            </div>)}
+        </div>))}
+    </div>
+  )
+}
+
+function AlertTriangleIcon() { return <Fingerprint size={15} color="var(--gold)" /> }

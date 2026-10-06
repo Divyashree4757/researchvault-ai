@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { FolderKanban, Link2, IdCard, ShieldCheck, LogOut, Vault, Users, Bot, LayoutDashboard, UserCircle, GraduationCap } from 'lucide-react'
+import { FolderKanban, Link2, IdCard, ShieldCheck, LogOut, Vault, Users, Bot, LayoutDashboard, UserCircle, GraduationCap, FlaskConical } from 'lucide-react'
 import { api, setToken } from './api.js'
 import { Ctx, useToasts, Avatar, Pill } from './ui.jsx'
 import Login from './pages/Login.jsx'
@@ -13,6 +13,7 @@ import Dashboard from './pages/Dashboard.jsx'
 import Profile from './pages/Profile.jsx'
 import LoggedOut from './pages/LoggedOut.jsx'
 import Credits from './pages/Credits.jsx'
+import Stress from './pages/Stress.jsx'
 
 function useHash() {
   const [hash, setHash] = useState(window.location.hash || '#/dashboard')
@@ -68,6 +69,7 @@ export default function App() {
   else if (section === 'admin') page = <Admin />
   else if (section === 'profile') page = <Profile />
   else if (section === 'credits') page = <Credits openId={Number(a) || null} />
+  else if (section === 'stress') page = <Stress />
   else if (section === 'projects') page = <Projects />
   else page = <Dashboard />
 
@@ -77,9 +79,9 @@ export default function App() {
     ['ledger', 'Ledger audit', Link2],
     ...(user.role === 'student' || user.role === 'expert' ? [['credits', 'Research credit', GraduationCap], ['passport', 'Research Passport', IdCard]] : []),
     ['profile', user.role === 'student' || user.role === 'expert' ? 'Profile and resume' : 'Profile', UserCircle],
-    ...(user.role === 'admin' ? [['admin', 'Admin', ShieldCheck]] : []),
+    ...(user.role === 'admin' ? [['admin', 'Admin', ShieldCheck], ['stress', 'Trust & AI stress test', FlaskConical]] : []),
   ]
-  const active = section === 'new' ? 'projects' : ['projects', 'ledger', 'passport', 'admin', 'profile', 'credits'].includes(section) ? section : 'dashboard'
+  const active = section === 'new' ? 'projects' : ['projects', 'ledger', 'passport', 'admin', 'profile', 'credits', 'stress'].includes(section) ? section : 'dashboard'
 
   return (
     <Ctx.Provider value={ctx}>

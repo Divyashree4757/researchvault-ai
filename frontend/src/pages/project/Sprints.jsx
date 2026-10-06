@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { Lock, Unlock, Wallet, Send, Gavel, Clock, FileCheck2, BadgeIndianRupee, IdCard, Award, RotateCcw, Scale, Check, X, FlaskConical, Undo2 } from 'lucide-react'
-import { api, inr, isPaid, MODEL_NAME } from '../../api.js'
+import { Lock, Unlock, Wallet, Send, Gavel, Clock, FileCheck2, BadgeIndianRupee, IdCard, Award, RotateCcw, Scale, Check, X, FlaskConical, Undo2, Download } from 'lucide-react'
+import { api, inr, isPaid, MODEL_NAME, download } from '../../api.js'
 import { useApp, Btn, Pill, useAction, Alert, Locked, Why } from '../../ui.jsx'
 
 const STATUS = { planned: ['Not started', ''], in_progress: ['In progress', 'warn'], submitted: ['Submitted for review', 'warn'],
@@ -122,6 +122,7 @@ function Submitted({ m, p, me, contribs, run, busy }) {
         <div className="preview" data-mark={me.is_sponsor ? 'PREVIEW · WATERMARKED · NOT FOR USE' : 'SUBMITTED · HASHES RECORDED'} role="img" aria-label="Deliverable preview" />
         <div className="small muted">{me.is_sponsor ? 'You see results and a watermarked preview. The full deliverable is released only at the Fair Swap.' : `Submitted ${m.submitted_at}.`}</div>
         {m.outcome?.negative && <Alert tone="info" icon={FlaskConical} title="Documented negative result">{m.outcome.note}</Alert>}
+        {me.can_private && <FileBtn m={m} label={me.is_sponsor ? 'Download watermarked preview (PDF)' : 'Download deliverable (PDF)'} />}
         {m.auto_accept_at && <div className="small row" style={{ gap: 6 }}><Clock size={14} />If the sponsor stays silent, this sprint is auto-accepted at <b style={{ display: 'inline' }}>{m.auto_accept_at}</b> ({p.charter.terms.acceptance_window_hours || 72} h window, checked by the server).</div>}
         {(me.can_act || me.role === 'admin') && m.auto_accept_at && new Date(m.auto_accept_at.replace(' ', 'T')) <= new Date() && (
           <Btn icon={Clock} busy={busy} onClick={() => run(() => api(`/milestones/${m.id}/auto-accept`, { method: 'POST', body: {} }), r => 'Acceptance window passed. Auto-accepted and paid.' + creditLine(r, me))}>Claim auto-acceptance</Btn>)}
@@ -239,6 +240,7 @@ function FairSwap({ m, p, me, funded, contribs }) {
     <div className="stack">
       <div className="row between"><b>Fair Swap: all four released in one step</b><Pill tone="ok" icon={Check}>{how}</Pill></div>
       <div className="swap">{tiles.map(([Icon, t, s]) => <div key={t} className="tile on"><Icon size={18} /><b>{t}</b><span>{s}</span></div>)}</div>
+      {me.can_private && contribs.length > 0 && <FileBtn m={m} label="Download the full deliverable (PDF, watermarked for you)" />}
       {me.can_private ? (
         <div className="tbl"><table>
           <thead><tr><th>Paid to</th><th>Why</th><th className="num">Amount</th></tr></thead>
@@ -271,4 +273,15 @@ function creditLine(r, me) {
   if (mine) return ` 🎓 Research credit earned: +${mine.credits} Verified Research Credits (${mine.reasons[0]}). Evidence: ledger entry #${mine.seq}.`
   const total = list.reduce((a, x) => a + x.credits, 0)
   return ` 🎓 ${total} Verified Research Credits awarded to ${list.length} researcher${list.length > 1 ? 's' : ''} (ledger #${list[0].seq}–#${list[list.length - 1].seq}).`
+}
+
+// Real file: the server builds a PDF stamped with this viewer's copy ID (visible, hidden text and metadata).
+function FileBtn({ m, label }) {
+  const { toast } = useApp()
+  const [busy, setBusy] = useState(false)
+  return <div><Btn kind="small" icon={Download} busy={busy} onClick={async () => {
+    setBusy(true)
+    try { const r = await download(`/milestones/${m.id}/deliverable.pdf`, 'deliverable.pdf'); toast(`Saved ${r.name}: copy ${r.copyId}. The download is logged.`) }
+    catch (e) { toast(e.message, true) } finally { setBusy(false) }
+  }}>{label}</Btn></div>
 }

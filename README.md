@@ -4,7 +4,7 @@ Trusted research collaboration for sponsors, experts and students: blind review,
 accountable AI agents, a signed hash-chained ledger and verified research credit.
 Gardenia 2K26 Hackathon · Collaborative Research Ecosystem.
 
-**Focus area: C. Fair rewards and governance**, built on a trust-and-integrity layer (A).
+**Focus area: C. Fair rewards and governance**, built on a trust-and-integrity layer (A), with cooperating, approval-gated agents (B).
 "Most platforms store the work. ResearchVault stores the proof behind the work."
 
 ## Run it
@@ -42,7 +42,7 @@ All demo accounts use the password `demo1234`. "Reset demo data" on the login or
 Use "Viewing as" at the top right to switch people.
 
 1. **Post** (Priya, sponsor): the retinopathy project. Charter v1 is public; the brief is sealed (outsider Rohan sees only its hash).
-2. **Scope and match**: Run scoping agent → Approve → Run matching agent. Expert E02 is blocked for a declared conflict. Why? on each match % explains the score. Confirm team.
+2. **Scope and match**: Run scoping agent → Approve → Run matching agent. Expert E02 is blocked for a declared conflict. Why? on each match % explains the score. Confirm team. **Dr. Meera** then reviews each proposed student blind (alias, skills, match, conflict status) and approves, sends back or rejects with a reason.
 3. **Charter**: every clause from the handout is listed. Try: cut payment to ₹0 → change alert, re-acceptance needed → Restore funded terms → accept (demo shortcut records each member).
 4. **Fund**: Sprints → Lock ₹1,00,000 in escrow. No money, no work.
 5. **Work** (Ananya): Workspace. The agent runs on the self-hosted model because the data is Confidential. Ask agent → Approve and credit to me (AI label). Load file with hidden instruction → blocked and logged. Add a contribution: the AI-use declaration is required. Demo: add teammates' work (one copied, flagged 89%).
@@ -50,11 +50,30 @@ Use "Viewing as" at the top right to switch people.
 7. **Submit** (Ananya) → **Blind review** (Dr. Meera, 50/30/20) → **Fair Swap** (Priya approves): ₹25,783 / ₹18,643 / ₹15,074 / ₹25,500, every line explained (Why?), names revealed, certificates and research credit issued.
 8. **Unpaid project** (Prof. Kavita): second project → Approve → certificates and credit, ₹0.
 9. **Proof tab**: Prove this project (13/13), Time Machine, Proof Graph, What if?, AI Red-Team (5/5).
-10. **Verify** (Admin): Ledger → Demo: edit an old entry → integrity fails, payouts frozen. Restore → a LEDGER_RESTORED entry records the incident. Try "edit and re-hash the chain": the signatures still catch it.
-11. **Leak** (Admin): Demo: load a leaked file → Trace leak → traced to one member's copy. Ledger tab → Access log shows who opened what, and who was refused.
-12. **Passport** (Ananya): research credit, reputation, QR code → scan with a phone → public list of her verified contributions.
+10. **AI team** (Ananya): Run Researcher → approve → hand to Builder → approve → hand to Reviewer; Dr. Meera accepts the recommendation. Every step is a ledger entry.
+11. **Stress test** (Admin): Trust & AI stress test → Run all nine.
+12. **Verify** (Admin): Ledger → Demo: edit an old entry → integrity fails, payouts frozen. Restore → a LEDGER_RESTORED entry records the incident. Try "edit and re-hash the chain": the signatures still catch it.
+13. **Leak** (Admin): Demo: load a leaked file → Trace leak → traced to one member's copy. Ledger tab → Access log shows who opened what, and who was refused.
+14. **Passport** (Ananya): research credit, reputation, QR code → scan with a phone → public list of her verified contributions.
+
+## Agentic collaboration, review and integrity (final-round additions)
+
+| Feature | Where | Backend | Human approval point |
+| --- | --- | --- | --- |
+| Researcher → Builder → Reviewer agents | Project → AI team | `POST /api/projects/{id}/agents/run`, `POST /api/agents/{id}/decide`, `GET /api/projects/{id}/agents` | Owner approves Researcher and Builder output; the expert decides on the Reviewer's recommendation. Only approved output is handed on. |
+| Expert approves proposed team members | Project → Scope and team (as the expert) | `POST /api/projects/{id}/members/{uid}/expert-review`, `.../sponsor-recheck` | Expert: approve, request review (back to sponsor) or reject with a reason. Work cannot start until done. |
+| AI-content analysis + None/Low/Medium/High declaration | Workspace (contribution form and table) | `POST /api/projects/{id}/contributions`, `POST /api/contributions/{id}/ai-review` | Expert confirms the declaration or corrects the share. A flag never penalises by itself. |
+| "Why did this person receive credit?" | Workspace → Why credit? | `GET /api/contributions/{id}/credit-why` | Shows owner, AI share, agent, approval, review, acceptance, credit and ledger entries. |
+| Watermarked files with per-viewer copy IDs | Workspace → Download watermarked CSV; Sprints → watermarked PDF | `GET /api/projects/{id}/dataset.csv`, `GET /api/milestones/{id}/deliverable.pdf` | Every issue and download is logged (`file_copies`, ledger, access log). |
+| Leak trace by copy ID (PoC) | Admin → Leak tracing (paste text or attach PDF/CSV) | `POST /api/projects/{id}/leak-check` | Admin investigates; the trace shows which issued copy, not who shared it. |
+| Anti-collusion monitor | Admin → Anti-collusion monitor | `POST /api/admin/collusion/scan`, `POST /api/admin/collusion/{id}/decide` | Admin clears or escalates with a written note. Never an automatic verdict. |
+| Trust & AI stress test (9 live tests) | Trust & AI stress test (admin) | `POST /api/stress/{test}` | Runs the real checks on a labelled synthetic sandbox project. |
 
 ## Corner cases (panel twist)
+
+The handout lists ten corner cases and says "the full list of 21 is in the detailed problem statement".
+That document is not in this repository, so only the ten below are claimed.
+
 
 | Case | How to show it |
 | --- | --- |
@@ -110,8 +129,10 @@ reset). Each needs the right role (sponsor or admin) even in demo mode.
 | --- | --- |
 | Escrow and payouts as database rows | Licensed payment-escrow partner |
 | Admin clicks "Verify ID" / "Verify institution" | KYC provider, institute SSO or email verification |
-| Similarity against a small reference set plus platform work | Plagiarism API and AI-text detection |
-| Watermark overlay on previews; trap rows in datasets | Invisible per-viewer watermarking of files |
+| Similarity against a small reference set plus platform work | Plagiarism API |
+| AI-content likelihood from heuristic signals (uniformity, phrasing, style) | A trained AI-text classifier, still used only to trigger human review |
+| Anti-collusion rules over review and contribution records | Graph-based anomaly detection over a larger history |
+| Copy IDs in CSV headers, zero-width fingerprints, trap rows, PDF watermark and metadata | Robust invisible watermarking that survives re-typing and screenshots |
 | Ledger key in a local file | Key in a KMS/HSM; latest hash anchored daily to a public chain |
 | "Self-hosted model" is the built-in answer engine | A model hosted on our own servers (for example an open-weights model) |
 | Auto-accept checked when someone claims it | A scheduled job that accepts at the deadline |

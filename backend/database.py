@@ -85,13 +85,22 @@ CREATE TABLE IF NOT EXISTS access_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER, user_id INTEGER, resource TEXT, allowed INTEGER, reason TEXT, ts TEXT
 );
+CREATE TABLE IF NOT EXISTS file_copies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER, user_id INTEGER, copy_id TEXT, kind TEXT, issued_at TEXT, downloads INTEGER DEFAULT 0, last_download TEXT
+);
+CREATE TABLE IF NOT EXISTS collusion_flags (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  pair_key TEXT, user_a INTEGER, user_b INTEGER, risk INTEGER, evidence TEXT, status TEXT DEFAULT 'open',
+  decided_by INTEGER, note TEXT, ledger_seq INTEGER, created_at TEXT, updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS demo_backup (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_id INTEGER, payload TEXT
 );
 """
 
 TABLES = ["users", "projects", "charters", "acceptances", "members", "milestones", "contributions",
-          "agent_actions", "disputes", "payouts", "credentials", "credits", "ledger", "access_log", "demo_backup"]
+          "agent_actions", "disputes", "payouts", "credentials", "credits", "ledger", "access_log", "file_copies", "collusion_flags", "demo_backup"]
 
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
 db.row_factory = sqlite3.Row
@@ -103,6 +112,13 @@ RESUME_COLUMNS = [("resume_name", "TEXT"), ("resume_type", "TEXT"), ("resume_dat
 
 # Disputes also carry challenges to research credit (kind='credit').
 LEDGER_COLUMNS = [("sig", "TEXT")]
+EXTRA_COLUMNS = {
+    "agent_actions": [("parent_id", "INTEGER"), ("milestone_id", "INTEGER"), ("decided_by", "INTEGER"), ("decided_at", "TEXT"),
+                      ("note", "TEXT"), ("ledger_seq", "INTEGER"), ("decision_seq", "INTEGER")],
+    "members": [("expert_review", "TEXT"), ("expert_reason", "TEXT"), ("expert_note", "TEXT")],
+    "contributions": [("ai_level", "TEXT"), ("ai_likelihood", "REAL"), ("ai_confidence", "TEXT"), ("ai_signals", "TEXT"),
+                      ("ai_review", "TEXT"), ("ai_reviewed_by", "INTEGER")],
+}
 MILESTONE_COLUMNS = [("kind", "TEXT DEFAULT 'delivery'"), ("outcome", "TEXT")]
 DISPUTE_COLUMNS = [("kind", "TEXT DEFAULT 'rejection'"), ("contribution_id", "INTEGER"), ("credit_ids", "TEXT")]
 
@@ -117,6 +133,11 @@ def init_db():
     for col, typ in LEDGER_COLUMNS:  # HMAC signature per entry
         if col not in have:
             db.execute(f"ALTER TABLE ledger ADD COLUMN {col} {typ}")
+    for table, cols in EXTRA_COLUMNS.items():
+        have = {r["name"] for r in db.execute(f"PRAGMA table_info({table})").fetchall()}
+        for col, typ in cols:
+            if col not in have:
+                db.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
     have = {r["name"] for r in db.execute("PRAGMA table_info(milestones)").fetchall()}
     for col, typ in MILESTONE_COLUMNS:  # exploration sprints and documented outcomes
         if col not in have:
