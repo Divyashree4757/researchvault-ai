@@ -912,11 +912,22 @@ def submit_sprint(mid: int, body: SubmitIn, u=Depends(current_user)):
     if body.negative:
         require(m["kind"] == "exploration", "Only an exploration sprint can be submitted as a negative result.", 400)
         require(body.note.strip(), "Describe what was tried and what was learned.", 400)
+    # Results the team left empty are taken from the evidence recorded while they contributed.
+    ev = sprint_evidence(m)
+    metrics = {t: (body.metrics.get(t) or "").strip() for t in m["targets"] if (body.metrics.get(t) or "").strip()}
+    filled = [t for t in m["targets"] if t not in metrics and t in ev]
+    for t in filled:
+        metrics[t] = ev[t]["value"]
+    for k, v in body.metrics.items():
+        if k not in m["targets"] and str(v).strip():
+            metrics[k] = v
+    body.metrics = metrics
     run("UPDATE milestones SET status='submitted', submitted_at=?, metrics=?, weights=NULL, scores=NULL, outcome=? WHERE id=?",
         (now(), dumps(body.metrics), dumps({"negative": body.negative, "note": body.note.strip()}), mid))
     shown = "; ".join(f"{k}: {v}" for k, v in body.metrics.items())
     neg = f" Documented negative result: {body.note.strip()}" if body.negative else ""
-    log(p["id"], "SUBMITTED", u["id"], f"{m['title']} submitted. {shown}.{neg} File hashes recorded.", public=True, milestone=mid)
+    src = f" Taken from contributions: {', '.join(filled)}." if filled else ""
+    log(p["id"], "SUBMITTED", u["id"], f"{m['title']} submitted. {shown}.{neg}{src} File hashes recorded.", public=True, milestone=mid)
     return {"ok": True}
 
 
@@ -1171,6 +1182,7 @@ def workspace(pid: int, u=Depends(current_user)):
         out.append({**c, "owner": name_for(c["owner_id"], u, p), "milestone_title": m["title"],
                     "milestone_status": m["status"],
                     "content": None if hide else c["content"], "watermarked": hide,
+                    "evidence": {t: {**v, "snippet": "" if hide else v.get("snippet", "")} for t, v in J(c.get("evidence"), {}).items()},
                     "mine": c["owner_id"] == u["id"],
                     "credit": (row("SELECT status, points, ledger_seq FROM credits WHERE contribution_id=? ORDER BY id DESC LIMIT 1", (c["id"],))),
                     "challenge_open": bool(row("SELECT id FROM disputes WHERE contribution_id=? AND status='open'", (c["id"],)))})
@@ -1233,7 +1245,17 @@ def peer_texts(owner_id, exclude_id=None):
     return [(f"another member's contribution \"{r['title']}\" ({r['pt'][:40]}…)", r["content"]) for r in rs if r["id"] != exclude_id]
 
 
-def add_contribution(p, m, owner_id, title, content, human_pct, agent_action_id=None, ai_level=None):
+def contribution_evidence(m, title, content, declared=None):
+    """Results this contribution shows for the sprint's targets: what the author declared, plus what the text states."""
+    ev = {t: {**v, "how": "auto"} for t, v in integrity.extract_evidence(m["targets"], title, content).items()}
+    for t, v in (declared or {}).items():
+        if t in m["targets"] and str(v).strip():
+            ev[t] = {"value": str(v).strip()[:80], "snippet": "", "meets": integrity.meets_target(t, str(v)), "how": "declared"}
+    return ev
+
+
+def add_contribution(p, m, owner_id, title, content, human_pct, agent_action_id=None, ai_level=None, declared=None):
+    ev = contribution_evidence(m, title, content, declared)
     sim, src = integrity.similarity(content, peer_texts(owner_id))
     level = ai_level or integrity.level_for(100 - human_pct)
     aic = integrity.ai_content(content, level, bool(agent_action_id))
@@ -1248,6 +1270,10 @@ def add_contribution(p, m, owner_id, title, content, human_pct, agent_action_id=
               (p["id"], m["id"], owner_id, title, content, fh, human_pct, ai_pct, sim, src,
                "flagged" if flagged else "ok", agent_action_id, seq, now(), level, aic["likelihood"], aic["confidence"],
                dumps(aic["signals"]), aic["review"]))
+    if ev:
+        run("UPDATE contributions SET evidence=? WHERE id=?", (dumps(ev), cid))
+        log(p["id"], "EVIDENCE", "system", f"\"{title}\" shows: " + "; ".join(f"{t}: {v['value']} ({v['how']})" for t, v in ev.items()),
+            contribution=cid, milestone=m["id"])
     if aic["review"] == "required":
         log(p["id"], "AI_CONTENT_FLAG", "system", f"AI-content check on \"{title}\" by {{u:{owner_id}}}: {round(aic['likelihood'] * 100)}% likelihood "
             f"({aic['confidence'].lower()} confidence) but declared {level}. Human review required; no penalty applied.",
@@ -1289,6 +1315,7 @@ class ContributionIn(BaseModel):
     human_pct: int = 100
     ai_declared: bool = False  # the author must confirm the AI share is true, even when it is 0%
     ai_level: str = ""         # none | low | medium | high
+    evidence: Dict[str, str] = {}  # optional: sprint target -> result this work shows
 
 
 @app.post("/api/projects/{pid}/contributions")
@@ -1304,9 +1331,41 @@ def new_contribution(pid: int, body: ContributionIn, u=Depends(current_user)):
     require(level in integrity.LEVELS, "AI assistance must be none, low, medium or high.", 400)
     lo, hi = integrity.LEVELS[level]
     require(lo <= 100 - body.human_pct <= hi, f"You declared {level} AI assistance ({lo}–{hi}% AI) but set {100 - body.human_pct}% AI. Make them match.", 400)
-    cid, sim, flagged = add_contribution(p, get_milestone(m["id"]), u["id"], body.title.strip(), body.content, body.human_pct, ai_level=level)
-    return {"id": cid, "similarity": sim, "flagged": flagged,
-            "source": row("SELECT sim_source FROM contributions WHERE id=?", (cid,))["sim_source"]}
+    ms = get_milestone(m["id"])
+    bad = [t for t in body.evidence if t not in ms["targets"]]
+    require(not bad, f"\"{bad[0] if bad else ''}\" is not a target of this sprint.", 400)
+    cid, sim, flagged = add_contribution(p, ms, u["id"], body.title.strip(), body.content, body.human_pct, ai_level=level,
+                                         declared=body.evidence)
+    c = row("SELECT sim_source, evidence FROM contributions WHERE id=?", (cid,))
+    return {"id": cid, "similarity": sim, "flagged": flagged, "source": c["sim_source"], "evidence": J(c["evidence"], {})}
+
+
+def sprint_evidence(m):
+    """Per target, the latest result found in this sprint's contributions. Declared values win over auto-detected ones."""
+    cs = rows("SELECT c.id, c.title, c.owner_id, c.ledger_seq, c.evidence, c.created_at FROM contributions c "
+              "WHERE c.milestone_id=? AND c.evidence IS NOT NULL ORDER BY c.id", (m["id"],))
+    best = {}
+    for c in cs:
+        for t, v in J(c["evidence"], {}).items():
+            if t not in m["targets"]:
+                continue
+            cur = best.get(t)
+            if cur is None or v["how"] == "declared" or cur["how"] == "auto":
+                best[t] = {**v, "contribution_id": c["id"], "title": c["title"], "owner_id": c["owner_id"], "ledger_seq": c["ledger_seq"]}
+    return best
+
+
+@app.get("/api/milestones/{mid}/evidence")
+def get_evidence(mid: int, u=Depends(current_user)):
+    m = get_milestone(mid)
+    p = get_project(m["project_id"])
+    require(gate(p, u, "private"), "Only the project's team can see this.")
+    ev = sprint_evidence(m)
+    for v in ev.values():
+        v["by"] = name_for(v.pop("owner_id"), u, p)
+        if u["id"] == p["sponsor_id"] and m["status"] != "accepted":
+            v["snippet"] = ""  # the sponsor sees results, not the work itself, until Fair Swap
+    return {"evidence": ev, "missing": [t for t in m["targets"] if t not in ev and t != DOC_TARGET]}
 
 
 class ReviseIn(BaseModel):

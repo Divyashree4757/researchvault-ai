@@ -67,6 +67,7 @@ Use "Viewing as" at the top right to switch people.
 | Watermarked files with per-viewer copy IDs | Workspace → Download watermarked CSV; Sprints → watermarked PDF | `GET /api/projects/{id}/dataset.csv`, `GET /api/milestones/{id}/deliverable.pdf` | Every issue and download is logged (`file_copies`, ledger, access log). |
 | Leak trace by copy ID (PoC) | Admin → Leak tracing (paste text or attach PDF/CSV) | `POST /api/projects/{id}/leak-check` | Admin investigates; the trace shows which issued copy, not who shared it. |
 | Anti-collusion monitor | Admin → Anti-collusion monitor | `POST /api/admin/collusion/scan`, `POST /api/admin/collusion/{id}/decide` | Admin clears or escalates with a written note. Never an automatic verdict. |
+| Sprint results collected while contributing | Workspace → "Result this work shows" (optional); Sprints → submit form fills itself | `POST /api/projects/{id}/contributions` (`evidence`), `GET /api/milestones/{id}/evidence` | Values like "86.4% accuracy", "1.4 s", "Rs 4,800" or "report attached" are read from each contribution, or declared by its author, and logged (EVIDENCE). At submit, the team checks and can correct each value; each shows the contribution and ledger entry it came from. Empty fields are taken from the evidence on the server. |
 | Trust & AI stress test (9 live tests) | Trust & AI stress test (admin) | `POST /api/stress/{test}` | Runs the real checks on a labelled synthetic sandbox project. |
 
 ## Corner cases (panel twist)
@@ -136,6 +137,7 @@ reset). Each needs the right role (sponsor or admin) even in demo mode.
 | Ledger key in a local file | Key in a KMS/HSM; latest hash anchored daily to a public chain |
 | "Self-hosted model" is the built-in answer engine | A model hosted on our own servers (for example an open-weights model) |
 | Auto-accept checked when someone claims it | A scheduled job that accepts at the deadline |
+| Result detection by pattern matching (number + unit near the target's words) | Structured result files (for example an evaluation JSON) attached to each contribution |
 | SQLite | PostgreSQL |
 
 All people, money and data are synthetic.

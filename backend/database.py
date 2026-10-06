@@ -117,7 +117,7 @@ EXTRA_COLUMNS = {
                       ("note", "TEXT"), ("ledger_seq", "INTEGER"), ("decision_seq", "INTEGER")],
     "members": [("expert_review", "TEXT"), ("expert_reason", "TEXT"), ("expert_note", "TEXT")],
     "contributions": [("ai_level", "TEXT"), ("ai_likelihood", "REAL"), ("ai_confidence", "TEXT"), ("ai_signals", "TEXT"),
-                      ("ai_review", "TEXT"), ("ai_reviewed_by", "INTEGER")],
+                      ("ai_review", "TEXT"), ("ai_reviewed_by", "INTEGER"), ("evidence", "TEXT")],
 }
 MILESTONE_COLUMNS = [("kind", "TEXT DEFAULT 'delivery'"), ("outcome", "TEXT")]
 DISPUTE_COLUMNS = [("kind", "TEXT DEFAULT 'rejection'"), ("contribution_id", "INTEGER"), ("credit_ids", "TEXT")]

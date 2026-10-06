@@ -76,18 +76,32 @@ function InProgress({ m, p, me, contribs, run, busy }) {
   const [vals, setVals] = useState({})
   const [neg, setNeg] = useState(false)
   const [note, setNote] = useState('')
+  const [ev, setEv] = useState({ evidence: {}, missing: [] })
   const flagged = contribs.some(c => c.sim_status === 'flagged')
+  // Results are collected while the team contributes: each value below comes from a recorded contribution.
+  useEffect(() => {
+    if (!me.can_act) return
+    api(`/milestones/${m.id}/evidence`).then(r => {
+      setEv(r)
+      setVals(v => ({ ...Object.fromEntries(Object.entries(r.evidence).map(([t, e]) => [t, e.value])), ...Object.fromEntries(Object.entries(v).filter(([, x]) => x)) }))
+    }).catch(() => {})
+  }, [m.id, contribs.length, me.can_act])
   return (
     <div className="stack">
       <Alert tone="info" title={`Team is working. ${contribs.length} contribution${contribs.length === 1 ? '' : 's'} recorded so far.`}>
         Use the Workspace tab for the AI agent and contributions.{m.tries ? ` Revision attempt ${m.tries} of 2.` : ''}</Alert>
       {me.can_act && (
         <div className="stack" style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
-          <div className="row between"><b>Submit results against the targets</b>
+          <div className="row between"><div><b>Submit results against the targets</b>
+            <div className="small muted">Filled in from the team's contributions as they were recorded. Check each value; you can still correct it.</div></div>
             <Btn kind="small" onClick={() => setVals(Object.fromEntries(m.targets.map((t, i) => [t, /on-device/i.test(t) ? '83.1%' : DEMO_RESULTS[i] || 'Yes'])))}>Fill demo results</Btn></div>
           <div className="grid g4" style={{ gap: 10 }}>
             {m.targets.map(t => <div key={t} className="field"><label htmlFor={`v-${m.id}-${t}`}>{t}</label>
-              <input id={`v-${m.id}-${t}`} className="input" value={vals[t] || ''} onChange={e => setVals({ ...vals, [t]: e.target.value })} placeholder="Achieved" /></div>)}
+              <input id={`v-${m.id}-${t}`} className="input" value={vals[t] || ''} onChange={e => setVals({ ...vals, [t]: e.target.value })} placeholder="Achieved" />
+              {ev.evidence[t] ? <span className="small muted" title={ev.evidence[t].snippet ? `"${ev.evidence[t].snippet}"` : ''}>
+                {vals[t] && vals[t] !== ev.evidence[t].value ? `Edited. Contribution showed ${ev.evidence[t].value}` : 'From'} “{ev.evidence[t].title}” by {ev.evidence[t].by} · {ev.evidence[t].how === 'declared' ? 'declared' : 'read from the text'} · ledger #{ev.evidence[t].ledger_seq}
+                {ev.evidence[t].meets === false && <b style={{ color: 'var(--warn)' }}> · below target</b>}</span>
+                : t.startsWith('Documented method') ? null : <span className="small" style={{ color: 'var(--warn)' }}>No contribution shows this yet</span>}</div>)}
           </div>
           {m.kind === 'exploration' && (
             <div className="stack" style={{ gap: 6 }}>

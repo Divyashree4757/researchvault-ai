@@ -220,3 +220,102 @@ def ai_content(text: str, declared: str, agent_assisted: bool):
             "review": "required" if review else "not_needed",
             "status": ("Human review required: the analysis suggests more AI help than declared. No penalty is applied."
                        if review else "Consistent with the declaration")}
+
+
+# ---- Sprint evidence: results are read from the contributions as they are made ----
+CMP_RE = re.compile(r"(≥|≤|>=|<=|<|>|under|below|over|above|at least|at most)", re.I)
+EV_STOP = STOP | {"with", "included", "works", "photos", "app", "under", "below", "over", "above", "least", "most", "using"}
+
+
+def _num(s):
+    try:
+        return float(s.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _unit_pattern(target: str):
+    """What a result for this target looks like in text: a regex whose group 1 is the number, and a display format."""
+    t = target.lower()
+    if "%" in t:
+        return r"(\d+(?:\.\d+)?)\s*%", "{}%"
+    if "₹" in t or "rs" in t.split() or "cost" in t or "price" in t:
+        return r"(?:₹|rs\.?|inr)\s*([\d,]+(?:\.\d+)?)", "₹{}"
+    if re.search(r"\d\s*(s|sec|secs|seconds)\b", t):
+        return r"(\d+(?:\.\d+)?)\s*(?:s|sec|secs|seconds)\b", "{} s"
+    m = re.search(r"\d[\d,.]*\s+([a-z]+)", t)
+    if m:
+        word = m.group(1)
+        if word in ("failure",):  # "10 failure cases": count the last word
+            word = t.split()[-1]
+        return r"(\d+(?:\.\d+)?)\s*(?:[a-z-]+\s+)?" + re.escape(word.rstrip("s")) + r"s?\b", "{} " + word
+    return None, None
+
+
+def _sentences(text):
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n+", text) if s.strip()]
+
+
+def extract_evidence(targets, title: str, text: str):
+    """For each sprint target, find a value in this contribution that shows the result.
+    Returns {target: {"value", "snippet", "meets"}} for the targets it found. A human always confirms at submit."""
+    out = {}
+    full = f"{title}. {text}"
+    sents = _sentences(full)
+    for target in targets:
+        tl = target.lower()
+        if "report" in tl and "included" in tl:
+            hit = next((s for s in sents if re.search(r"\breport\b", s, re.I)), None)
+            if hit:
+                out[target] = {"value": "Yes", "snippet": hit[:140], "meets": True}
+            continue
+        if target.startswith("Documented method"):
+            continue
+        pat, fmt = _unit_pattern(target)
+        label = CMP_RE.split(target)[0]
+        keys = [w for w in tokens(label) if w not in EV_STOP and len(w) > 2]
+        cmp_m = CMP_RE.search(target)
+        thr_m = re.search(r"([\d,]+(?:\.\d+)?)", target[cmp_m.end():]) if cmp_m else None
+        thr = _num(thr_m.group(1)) if thr_m else None
+        found = None
+        if pat:
+            # Prefer a sentence that names the target (for example "accuracy"), else any sentence with the right unit.
+            ranked = sorted(sents, key=lambda s: -sum(k in s.lower() for k in keys))
+            for s in ranked:
+                if keys and not any(k in s.lower() for k in keys) and cmp_m and not fmt.startswith("₹"):
+                    continue
+                mm = re.search(pat, s, re.I)
+                if mm:
+                    found = (mm.group(1), s)
+                    break
+        if found:
+            v = _num(found[0])
+            meets = None
+            if cmp_m and v is not None and thr is not None:
+                op = cmp_m.group(1).lower()
+                meets = v >= thr if op in ("≥", ">=", ">", "over", "above", "at least") else v <= thr
+            elif not cmp_m and v is not None and thr is not None and re.search(r"under|below", tl):
+                meets = v <= thr
+            value = fmt.format(found[0])
+            if not cmp_m:
+                value = ("Yes, " if meets is not False else "No, ") + value
+            out[target] = {"value": value, "snippet": found[1][:140], "meets": meets}
+        elif not cmp_m and keys:
+            # A yes/no target (for example "App demo on a ₹6,000 phone"): most of its words in one sentence counts as a claim.
+            best = max(sents, key=lambda s: sum(k in s.lower() for k in keys), default="")
+            if best and sum(k in best.lower() for k in keys) >= max(2, round(len(keys) * 0.6)):
+                out[target] = {"value": "Yes", "snippet": best[:140], "meets": True}
+    return out
+
+
+def meets_target(target: str, value: str):
+    """True/False when a typed value can be compared with the target's number, else None."""
+    cmp_m = CMP_RE.search(target)
+    thr_m = re.search(r"([\d,]+(?:\.\d+)?)", target[cmp_m.end():]) if cmp_m else None
+    val_m = re.search(r"([\d,]+(?:\.\d+)?)", value or "")
+    if not (cmp_m and thr_m and val_m):
+        return None
+    v, thr = _num(val_m.group(1)), _num(thr_m.group(1))
+    if v is None or thr is None:
+        return None
+    return v >= thr if cmp_m.group(1).lower() in ("≥", ">=", ">", "over", "above", "at least") else v <= thr

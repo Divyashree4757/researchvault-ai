@@ -17,7 +17,7 @@ export default function Workspace({ p, me }) {
     <div className="stack" style={{ gap: 16 }}>
       {!w.active_sprint && <Alert tone="info" title="No sprint in progress.">The agent and new contributions open when the sponsor funds or starts a sprint.</Alert>}
       {w.is_sponsor && <Alert tone="info" icon={Eye} title="Sponsor view: watermarked previews only">You can see who contributed what and the AI share, but not the work itself until the Fair Swap.</Alert>}
-      {w.can_act && w.active_sprint && <div className="grid g2"><Agent p={p} w={w} /><div className="stack" style={{ gap: 16 }}><NewWork p={p} /><Dataset p={p} /></div></div>}
+      {w.can_act && w.active_sprint && <div className="grid g2"><Agent p={p} w={w} /><div className="stack" style={{ gap: 16 }}><NewWork p={p} w={w} /><Dataset p={p} /></div></div>}
       <Contributions p={p} w={w} me={me} />
     </div>
   )
@@ -67,9 +67,11 @@ function Agent({ p, w }) {
   )
 }
 
-function NewWork({ p }) {
+function NewWork({ p, w }) {
   const [run, busy] = useAction()
   const [f, setF] = useState({ title: '', content: '', human_pct: 100, ai_declared: false, ai_level: 'none' })
+  const [ev, setEv] = useState({ target: '', value: '' })
+  const targets = (w.active_sprint?.targets || []).filter(t => !t.startsWith('Documented method'))
   const LV = { none: [0, 0, 100], low: [5, 30, 80], medium: [35, 60, 55], high: [65, 100, 25] }
   const setLevel = l => setF({ ...f, ai_level: l, human_pct: LV[l][2] })
   const [lo, hi] = LV[f.ai_level]
@@ -83,11 +85,21 @@ function NewWork({ p }) {
       {f.ai_level !== 'none' && <div className="row"><label className="small muted" htmlFor="nw-pct">AI share</label>
         <input id="nw-pct" type="range" min={lo} max={hi} step="5" value={100 - f.human_pct} onChange={e => setF({ ...f, human_pct: 100 - Number(e.target.value) })} />
         <AiLabel human={f.human_pct} ai={100 - f.human_pct} /></div>}
+      <div className="field"><label htmlFor="nw-ev">Result this work shows <span className="muted">(optional; results like "87.4% accuracy" or "report attached" are also read from the text)</span></label>
+        <div className="row" style={{ gap: 8 }}>
+          <select id="nw-ev" className="input" style={{ flex: 2 }} value={ev.target} onChange={e => setEv({ ...ev, target: e.target.value })}>
+            <option value="">No specific target</option>{targets.map(t => <option key={t} value={t}>{t}</option>)}</select>
+          {ev.target && <input className="input" style={{ flex: 1 }} aria-label="Result achieved" placeholder="e.g. 87.4%" value={ev.value} onChange={e => setEv({ ...ev, value: e.target.value })} />}
+        </div></div>
       <label className="check small"><input type="checkbox" checked={f.ai_declared} onChange={e => setF({ ...f, ai_declared: e.target.checked })} />
         I declare that this Human / AI share is true{f.human_pct === 100 ? ' (no AI was used)' : ''}. Required.</label>
       <div className="row">
-        <Btn kind="primary" busy={busy} disabled={!f.title.trim() || !f.content.trim() || !f.ai_declared} onClick={() => run(() => api(`/projects/${p.id}/contributions`, { method: 'POST', body: f }),
-          r => r.flagged ? `Flagged: ${Math.round(r.similarity * 100)}% similar to ${r.source || 'existing work'}. The expert will review it.` : 'Contribution recorded in the ledger. AI-content check done; see its label below.', () => setF({ title: '', content: '', human_pct: 100, ai_declared: false, ai_level: 'none' }))}>Add contribution</Btn>
+        <Btn kind="primary" busy={busy} disabled={!f.title.trim() || !f.content.trim() || !f.ai_declared} onClick={() => run(() => api(`/projects/${p.id}/contributions`, { method: 'POST', body: { ...f, evidence: ev.target && ev.value.trim() ? { [ev.target]: ev.value.trim() } : {} } }),
+          r => {
+            const found = Object.entries(r.evidence || {}).map(([t, v]) => `${t.replace(/ *(≥|≤).*/, '')}: ${v.value}`)
+            const evMsg = found.length ? ` Sprint result recorded: ${found.join('; ')}.` : ''
+            return r.flagged ? `Flagged: ${Math.round(r.similarity * 100)}% similar to ${r.source || 'existing work'}. The expert will review it.${evMsg}` : `Contribution recorded in the ledger.${evMsg || ' AI-content check done; see its label below.'}`
+          }, () => { setF({ title: '', content: '', human_pct: 100, ai_declared: false, ai_level: 'none' }); setEv({ target: '', value: '' }) })}>Add contribution</Btn>
         {p.demo_mode && <Btn kind="small" icon={Zap} busy={busy} onClick={() => run(() => api(`/demo/sample-work/${p.id}`, { method: 'POST' }), r => `${r.added.length} teammate contributions added${r.added.some(x => x.flagged) ? '; one was flagged for copying' : ''}`)}>Demo: add teammates' work</Btn>}
       </div>
     </div>
@@ -127,6 +139,8 @@ function Contributions({ p, w, me }) {
               <td><b>{c.owner}</b><div className="small muted">{c.milestone_title.replace(/:.*/, '')}</div></td>
               <td style={{ maxWidth: 420 }}><b>{c.title}</b>
                 <div className="small muted">{c.watermarked ? 'Watermarked preview: content released at Fair Swap' : c.content}</div>
+                {Object.keys(c.evidence || {}).length > 0 && <div className="row" style={{ gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
+                  {Object.entries(c.evidence).map(([t, v]) => <span key={t} title={`${t}${v.snippet ? ` · "${v.snippet}"` : ''}`}><Pill tone={v.meets === false ? 'warn' : 'ok'}>{t.replace(/ *(≥|≤).*/, '')}: {v.value} · {v.how === 'declared' ? 'declared' : 'read from text'}</Pill></span>)}</div>}
                 {edit[c.id] !== undefined && (
                   <div className="stack" style={{ marginTop: 8 }}>
                     <textarea className="input" aria-label="Revised work" value={edit[c.id]} onChange={e => setEdit({ ...edit, [c.id]: e.target.value })} />
