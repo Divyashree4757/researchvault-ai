@@ -3361,3 +3361,26 @@ def stress_test(name: str, u=Depends(current_user)):
                                                       f"Restored from the signed backup: {r['verify']['message']}"],
                              p, [last()], f"Entry #{t['edited_seq']} edited and the chain re-hashed in the database")
     fail(404, "Unknown test.")
+
+
+# ======================================================================
+# Deployment: serve the built React app from the same server, so the whole
+# platform runs at one public address (and QR codes work from any phone).
+# Only active when frontend/dist exists (after `npm run build`). Defined last so /api routes win.
+# ======================================================================
+from fastapi.responses import FileResponse  # noqa: E402
+from fastapi.staticfiles import StaticFiles  # noqa: E402
+
+DIST = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "frontend", "dist"))
+if os.path.isdir(DIST):
+    if os.path.isdir(os.path.join(DIST, "assets")):
+        app.mount("/assets", StaticFiles(directory=os.path.join(DIST, "assets")), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def frontend(path: str):
+        if path.startswith("api/"):
+            fail(404, "Not found.")
+        f = os.path.realpath(os.path.join(DIST, path))
+        if path and f.startswith(DIST + os.sep) and os.path.isfile(f):
+            return FileResponse(f)
+        return FileResponse(os.path.join(DIST, "index.html"))

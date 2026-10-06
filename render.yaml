@@ -1,0 +1,16 @@
+# Render Blueprint: New > Blueprint > pick this repository.
+services:
+  - type: web
+    name: researchvault-ai
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/network
+    envVars:
+      - key: DEMO_MODE        # 1 = presenter shortcuts for the hackathon demo (synthetic data only)
+        value: "1"
+      - key: RV_SECRET        # signs login tokens
+        generateValue: true
+      - key: LEDGER_KEY       # signs ledger entries; kept outside the database
+        generateValue: true
+      - key: GEMINI_API_KEY   # optional; leave empty for repeatable built-in answers
+        sync: false

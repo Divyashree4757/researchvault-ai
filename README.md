@@ -37,6 +37,19 @@ Open http://localhost:5173. Phones on the same Wi-Fi can open the address Vite p
 
 All demo accounts use the password `demo1234`. "Reset demo data" on the login or Admin page starts over.
 
+## Deploy (one public address)
+
+The FastAPI server also serves the built React app, so the whole platform runs as one web service and QR codes open from any phone.
+
+**Render (free):** push this folder to a GitHub repository, then on render.com choose **New → Blueprint** and pick the repository. `render.yaml` builds the `Dockerfile`, generates `RV_SECRET` and `LEDGER_KEY`, and keeps `DEMO_MODE=1`. Leave `GEMINI_API_KEY` empty for repeatable demo numbers. The first build takes a few minutes.
+
+**Any Docker host:** `docker build -t researchvault . && docker run -p 8000:8000 -e RV_SECRET=... -e LEDGER_KEY=... researchvault`, then open port 8000.
+
+Notes:
+- On a free plan the disk is temporary: the database is re-seeded with the demo data whenever the service restarts or sleeps. Set `RV_DB_PATH` to a file on a persistent disk to keep data.
+- A free service sleeps after about 15 minutes idle; the first visit after that takes up to a minute. Open it a few minutes before presenting.
+- `DEMO_MODE=1` lets anyone with the link use the presenter shortcuts (log in as any demo user). All data is synthetic; set `DEMO_MODE=0` for anything real.
+
 ## Demo story (5 minutes)
 
 Use "Viewing as" at the top right to switch people.

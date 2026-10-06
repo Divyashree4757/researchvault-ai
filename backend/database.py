@@ -5,7 +5,7 @@ import sqlite3
 import threading
 from datetime import datetime, timezone, timedelta
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "researchvault.db")
+DB_PATH = os.environ.get("RV_DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "researchvault.db")
 IST = timezone(timedelta(hours=5, minutes=30))
 
 SCHEMA = """
