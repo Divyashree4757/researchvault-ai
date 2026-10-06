@@ -1,0 +1,7 @@
+node_modules/
+dist/
+__pycache__/
+.venv/
+backend/researchvault.db
+backend/.env
+backend/.ledger_key

@@ -1,0 +1,51 @@
+// Small wrapper around fetch. The token is the logged-in user's pass; the backend checks it on every call.
+let token = localStorage.getItem('rv_token') || ''
+
+export function setToken(t) {
+  token = t || ''
+  if (t) localStorage.setItem('rv_token', t)
+  else localStorage.removeItem('rv_token')
+}
+
+export async function api(path, { method = 'GET', body } = {}) {
+  const res = await fetch('/api' + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  })
+  let data = {}
+  try { data = await res.json() } catch { /* empty body */ }
+  if (!res.ok) {
+    const d = data.detail
+    const msg = Array.isArray(d) ? d.map(x => x.msg).join('; ') : d || `Request failed (${res.status})`
+    throw new Error(msg)
+  }
+  return data
+}
+
+export const inr = n => '₹' + Math.round(n || 0).toLocaleString('en-IN')
+
+// Base address for QR codes. "localhost" on a phone means the phone itself, so when the app is opened
+// as localhost we swap in this computer's Wi-Fi address (or PUBLIC_URL from backend/.env, e.g. a tunnel).
+let basePromise = null
+export function publicBase() {
+  const here = window.location.origin + window.location.pathname.replace(/index\.html$/, '')
+  const local = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(window.location.hostname)
+  if (!basePromise) {
+    basePromise = api('/network').then(n => {
+      if (n.public_url) return { url: n.public_url + '/', reachable: true, how: 'public' }
+      if (local && n.lan_ip) return { url: `${window.location.protocol}//${n.lan_ip}:${window.location.port || 80}${window.location.pathname}`, reachable: true, how: 'wifi' }
+      return { url: here, reachable: !local, how: local ? 'local' : 'same' }
+    }).catch(() => ({ url: here, reachable: !local, how: local ? 'local' : 'same' }))
+  }
+  return basePromise
+}
+
+// Engagement models. Only funded and stipend projects pay; the others must never imply payment.
+export const isPaid = m => m === 'funded' || m === 'stipend'
+export const MODEL_NAME = { funded: 'Funded', stipend: 'Stipend / honorarium', knowledge: 'Knowledge-sharing', institutional: 'Institutional credit' }
+
+// Conflicts of interest are typed one per line: "Organisation: reason".
+export const parseCoi = text => (text || '').split('\n').map(l => l.trim()).filter(Boolean)
+  .map(l => { const i = l.search(/[:—-]/); return i > 0 ? { org: l.slice(0, i).trim(), reason: l.slice(i + 1).trim() } : { org: l, reason: '' } })
+export const coiText = list => (list || []).map(c => `${c.org}: ${c.reason}`).join('\n')
