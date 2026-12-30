@@ -15,6 +15,7 @@ const TESTS = [
   ['agent_collaboration', 'Test agent collaboration', 'Researcher → Builder → Reviewer with human approval gates.'],
   ['charter_change', 'Test charter change', 'The sponsor cuts payment from ₹30,000 to ₹0.'],
   ['ledger_tamper', 'Test ledger tampering', 'An attacker edits an old entry and re-hashes the chain.'],
+  ['review_checks', 'Test review checks', 'An expert gives 90% to a student who did no work and shares their organisation.'],
 ]
 const ICON = { ok: ShieldCheck, warn: AlertTriangle, bad: ShieldAlert }
 

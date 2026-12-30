@@ -24,6 +24,7 @@ export default function Admin() {
         <p className="sub" style={{ margin: '4px 0 0' }}>Admins verify identities, decide disputes from evidence and audit the ledger. They cannot edit ledger entries or payments: every decision is a new entry.</p></div>
         <Btn icon={RotateCcw} busy={busy} onClick={() => run(() => api('/demo/reset', { method: 'POST' }), 'Demo data reset to the starting point', () => go('projects'))}>Reset demo data</Btn></div>
       <PilotTools projects={projects} users={users} />
+      <ReviewChecks />
       <div className="grid g2">
         <div className="card stack">
           <h3><UserCheck size={16} />Identity verification <small>level 1: ID · level 2: institution · expert leads need level 2</small></h3>
@@ -218,3 +219,24 @@ function CollusionMonitor() {
 }
 
 function AlertTriangleIcon() { return <Fingerprint size={15} color="var(--gold)" /> }
+
+// Reviews that experts recorded even though the review checks raised warnings (from REVIEW_CHECKS_CONFIRMED entries).
+function ReviewChecks() {
+  const { tick } = useApp()
+  const [list, setList] = useState(null)
+  useEffect(() => { api('/admin/review-checks').then(setList).catch(() => setList([])) }, [tick])
+  return (
+    <section className="card stack">
+      <h3>Reviews recorded despite checks <small>{list ? list.length : '…'} · each one is a signed ledger entry</small></h3>
+      {!list ? <p className="muted small" style={{ margin: 0 }}>Loading…</p>
+        : !list.length ? <p className="muted small" style={{ margin: 0 }}>None yet. Every expert review so far passed the checks.</p>
+        : <div className="tbl"><table><thead><tr><th>When</th><th>Project · sprint</th><th>Expert</th><th>Checks the expert confirmed</th></tr></thead><tbody>
+          {list.map(x => <tr key={x.ledger_seq + '-' + x.project_id}>
+            <td className="small">{x.at}<div className="muted">ledger #{x.ledger_seq}</div></td>
+            <td><a href={`#/projects/${x.project_id}/ledger`}>{x.project}</a><div className="small muted">{x.sprint}</div></td>
+            <td>{x.expert}</td>
+            <td><ul className="small" style={{ margin: 0, paddingLeft: 16 }}>{x.warnings.map(w => <li key={w}>{w}</li>)}</ul></td>
+          </tr>)}</tbody></table></div>}
+    </section>
+  )
+}

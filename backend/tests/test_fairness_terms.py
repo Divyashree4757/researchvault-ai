@@ -136,3 +136,29 @@ def test_large_share_to_the_experts_own_organisation_is_flagged(api):
 def test_a_clean_review_needs_no_confirmation(api):
     mid = submit(api)
     assert review(api, mid, {"gowri": 50, "ananya": 30, "rahul": 20}, {"gowri": 9, "ananya": 8, "rahul": 7}).status_code == 200
+
+
+# ---------- Admin view and demo of the review checks ----------
+
+def test_admin_sees_reviews_recorded_despite_checks(api):
+    mid = submit(api, ("gowri", "ananya"))
+    api.ok(review(api, mid, {"gowri": 50, "ananya": 30, "rahul": 20}, confirm=True))
+    got = api.ok(api.get("admin", "/api/admin/review-checks"))
+    assert len(got) == 1
+    item = got[0]
+    assert item["project_id"] == 1 and item["expert"] == "Dr. Meera Rao"
+    assert item["sprint"].startswith("Sprint 1") and any("no contributions" in w for w in item["warnings"])
+    assert item["ledger_seq"] > 0
+    assert api.get("meera", "/api/admin/review-checks").status_code == 403
+
+
+def test_stress_test_shows_the_review_checks(api):
+    r = api.ok(api.post("admin", "/api/stress/review_checks"))
+    assert r["result"] == "CHECKS RAISED" and r["tone"] == "warn"
+    text = " ".join(r["evidence"])
+    assert "no contributions" in text and "own organisation" in text and "highest score" in text
+    assert r["ledger"]
+    # Repeatable, and the other sandbox tests still work afterwards.
+    assert api.ok(api.post("admin", "/api/stress/review_checks"))["result"] == "CHECKS RAISED"
+    assert api.ok(api.post("admin", "/api/stress/anti_collusion"))["result"] == "SUSPICIOUS PATTERN"
+    assert any(x["sandbox"] for x in api.ok(api.get("admin", "/api/admin/review-checks")))
