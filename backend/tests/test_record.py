@@ -128,3 +128,22 @@ def test_checkpoints_list_is_public_and_signed(client):
 def test_unknown_file_gets_a_clear_answer(client):
     r = client.post("/api/verify-file", json={"content": "hello"})
     assert r.status_code == 200 and r.json()["valid"] is False and r.json()["type"] == "unknown"
+
+
+# ---------- Demo samples on the Check page ----------
+
+@pytest.mark.parametrize("kind,valid,type_", [
+    ("report", True, "trust-report"), ("credential", True, "credential"), ("checkpoint", True, "checkpoint"),
+    ("tampered-report", False, "trust-report"), ("tampered-credential", False, "credential"),
+])
+def test_demo_samples_check_as_expected(client, kind, valid, type_):
+    s = client.get(f"/api/demo/sample-record/{kind}").json()
+    assert s["content"] and s["label"]
+    r = client.post("/api/verify-file", json={"content": s["content"]}).json()
+    assert r["valid"] is valid and r["type"] == type_, r
+
+
+def test_demo_samples_are_off_outside_demo_mode(client, monkeypatch):
+    import main
+    monkeypatch.setattr(main, "DEMO_MODE", False)
+    assert client.get("/api/demo/sample-record/report").status_code == 403

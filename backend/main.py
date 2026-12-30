@@ -1238,7 +1238,7 @@ def review_sprint(mid: int, body: ReviewIn, u=Depends(current_user)):
                                          "warnings": warnings})
     if warnings:
         log(p["id"], "REVIEW_CHECKS_CONFIRMED", u["id"], f"{{u:{u['id']}}} recorded the review of {m['title']} despite "
-            f"{len(warnings)} check(s): " + " | ".join(warnings), milestone=mid)
+            f"{len(warnings)} check(s): " + " | ".join(warnings), milestone=mid, warnings=warnings)
     run("UPDATE milestones SET weights=?, scores=? WHERE id=?",
         (dumps({str(k): v for k, v in body.weights.items()}), dumps({str(k): v for k, v in body.scores.items()}), mid))
     parts = ", ".join(f"{{u:{k}}} {round(v)}%" for k, v in body.weights.items())
@@ -3654,7 +3654,7 @@ def stress_test(name: str, u=Depends(current_user)):
                                                  "Visible header removed by the leaker; found: " + "; ".join(r.get("methods", []))], p, [last()],
                              "Student Y's CSV copy with the watermark header deleted")
     if name == "anti_collusion":
-        if not row("SELECT id FROM milestones WHERE project_id=? AND seq>=2", (pid,)):
+        if not row("SELECT id FROM milestones WHERE project_id=? AND seq BETWEEN 2 AND 98", (pid,)):
             base = datetime.strptime(now(), "%Y-%m-%d %H:%M:%S") - timedelta(days=20)
             for k in range(2, 5):
                 mk = run("INSERT INTO milestones (project_id,seq,title,deliverable,amount,targets,skills,status,escrow,weights,scores,metrics) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -3705,6 +3705,32 @@ def stress_test(name: str, u=Depends(current_user)):
                              [f"v{before} → v{r['version']}: " + "; ".join(r["changes"]), "Escrow: " + ("; ".join(r["escrow"]) or "none locked"),
                               f"Members who had to re-accept: {', '.join(waiting)}", f"Sandbox restored to paid terms as v{r2['version']} and re-accepted (demo)"],
                              p, [last()], "Sponsor cuts payment from ₹30,000 to ₹0")
+    if name == "review_checks":
+        # A dedicated submitted sprint (seq 99) so the other sandbox tests are not affected. Student Y did the work;
+        # Expert Z gives 90% to Student X, who did nothing, shares Z's organisation, and scored lowest.
+        rm = row("SELECT * FROM milestones WHERE project_id=? AND seq=99", (pid,))
+        if not rm:
+            rid = run("INSERT INTO milestones (project_id,seq,title,deliverable,amount,targets,skills,status,escrow,submitted_at,metrics) "
+                      "VALUES (?,?,?,?,?,?,?,?,?,?,?)", (pid, 99, "Sprint R: Review check demo", "Synthetic", 0, dumps(["Report included"]),
+                                                       "[]", "submitted", "none", now(), dumps({"Report included": "Yes"})))
+            add_contribution(p, get_milestone(rid), Y["id"], "Sprint R results",
+                             "Ran the latency benchmark on three phones; median 1.7 s, worst 2.4 s on the oldest one. Notebook attached.", 90)
+            rm = row("SELECT * FROM milestones WHERE id=?", (rid,))
+        rm = get_milestone(rm["id"])
+        weights, scores = {X["id"]: 90, Y["id"]: 10}, {X["id"]: 6, Y["id"]: 9.5}
+        raised = None
+        try:
+            review_sprint(rm["id"], ReviewIn(weights=weights, scores=scores), Z)
+        except HTTPException as e:
+            raised = e.detail
+        warnings = raised["warnings"] if isinstance(raised, dict) else []
+        review_sprint(rm["id"], ReviewIn(weights=weights, scores=scores, confirm=True), Z)
+        return stress_result("Review checks", "CHECKS RAISED" if warnings else "NO CHECKS", "warn" if warnings else "bad",
+                             "The expert is stopped and shown each problem before the review counts. They can still confirm; "
+                             "the confirmation is recorded and appears on the admin page. Rule-based checks: no AI decides.",
+                             warnings + ["Confirmed anyway → REVIEW_CHECKS_CONFIRMED in the ledger"], p, [last()],
+                             "Expert Z: Student X 90% (no work, same organisation, score 6), Student Y 10% (did the work, score 9.5)",
+                             "Review checks")
     if name == "ledger_tamper":
         t = demo_tamper(TamperIn(project_id=pid, mode="rehash"), u)
         frozen = None
@@ -4135,6 +4161,41 @@ def verify_file(body: VerifyFileIn):
     return check_record(body.content)
 
 
+SAMPLE_LABELS = {
+    "report": "Trust report (genuine)", "credential": "Credential (genuine)", "checkpoint": "Today's checkpoint (genuine)",
+    "tampered-report": "Trust report with one payout changed", "tampered-credential": "Credential with the name changed",
+}
+
+
+@app.get("/api/demo/sample-record/{kind}")
+def sample_record(kind: str, request: Request):
+    """Demo only: ready-made files for the Check a record page, genuine and tampered, so anyone can try it in one click."""
+    require(DEMO_MODE, "Sample records are a demo feature and are switched off.", 403)
+    require(kind in SAMPLE_LABELS, "Unknown sample.", 404)
+    cred = row("SELECT * FROM credentials ORDER BY id LIMIT 1")
+    require(cred, "No credential has been issued yet. Accept a sprint first.", 409)
+    if kind == "checkpoint":
+        content = json.dumps(checkpoint_today(request), indent=2)
+    elif kind in ("report", "tampered-report"):
+        doc = trust_report(cred["project_id"], request)
+        if kind == "tampered-report":
+            if doc.get("payouts"):
+                doc["payouts"][0]["amount"] = int(doc["payouts"][0]["amount"]) + 10000
+            else:
+                doc["project"]["title"] += " (edited)"
+        content = json.dumps(doc, indent=2, ensure_ascii=False)
+    else:
+        token = credential_vc(cred["cred_hash"], request).body.decode()
+        if kind == "tampered-credential":
+            head, payload, sig = token.split(".")
+            data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+            data["credentialSubject"]["name"] = "Someone Else"
+            payload = base64.urlsafe_b64encode(json.dumps(data, separators=(",", ":")).encode()).rstrip(b"=").decode()
+            token = ".".join([head, payload, sig])
+        content = token
+    return {"kind": kind, "label": SAMPLE_LABELS[kind], "content": content}
+
+
 # ======================================================================
 # Fairness fixes for problems people report on other platforms:
 # hidden fees, unpaid work on scope changes, unequal effort in teams, fake offers.
@@ -4313,6 +4374,22 @@ def offer_check(pid: int):
             "charter_version": charter(pid)["version"], "kill_fee_pct": terms.get("kill_fee_pct", 50) if paid else 0,
             "team_size": len(team(pid)), "ledger_ok": bool(chain.get("ok")), "created_at": p["created_at"],
             "warnings": warnings, "rules": rules}
+
+
+@app.get("/api/admin/review-checks")
+def admin_review_checks(u=Depends(current_user)):
+    """Reviews that experts recorded even though the review checks raised warnings, newest first."""
+    admin_only(u)
+    out = []
+    for e in rows("SELECT * FROM ledger WHERE type='REVIEW_CHECKS_CONFIRMED' ORDER BY id DESC LIMIT 200"):
+        d = J(e["payload"], {})
+        p = row("SELECT id, title, status FROM projects WHERE id=?", (e["project_id"],)) or {}
+        m = row("SELECT title FROM milestones WHERE id=?", (d.get("milestone"),)) if d.get("milestone") else None
+        expert = user_by_id(int(e["actor"])) if str(e["actor"]).isdigit() else None
+        out.append({"project_id": e["project_id"], "project": p.get("title"), "sandbox": p.get("status") == "sandbox",
+                    "sprint": m["title"] if m else None, "expert": expert["name"] if expert else e["actor"],
+                    "warnings": d.get("warnings") or [], "ledger_seq": e["seq"], "at": e["ts"]})
+    return out
 
 
 # ======================================================================

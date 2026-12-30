@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { BadgeCheck, Search, Vault, ShieldCheck, ShieldAlert, FileSearch, Upload, Download, CalendarCheck } from 'lucide-react'
+import { ArrowLeft, FlaskConical, BadgeCheck, Search, Vault, ShieldCheck, ShieldAlert, FileSearch, Upload, Download, CalendarCheck } from 'lucide-react'
 import { api, inr } from '../api.js'
 import { Btn, Alert, Pill } from '../ui.jsx'
 
@@ -13,12 +13,22 @@ export default function Check() {
   const [res, setRes] = useState(null)
   const [busy, setBusy] = useState(false)
   const [cps, setCps] = useState([])
-  useEffect(() => { api('/checkpoints').then(setCps).catch(() => {}) }, [])
-  const check = async () => {
+  const [demo, setDemo] = useState(false)
+  useEffect(() => {
+    api('/checkpoints').then(setCps).catch(() => {})
+    api('/health').then(h => setDemo(!!h.demo_mode)).catch(() => {})
+  }, [])
+  const check = async (content = text) => {
     setBusy(true); setRes(null)
-    try { setRes(await api('/verify-file', { method: 'POST', body: { content: text } })) }
+    try { setRes(await api('/verify-file', { method: 'POST', body: { content } })) }
     catch (e) { setRes({ valid: false, type: 'unknown', reasons: [e.message] }) } finally { setBusy(false) }
   }
+  const sample = async kind => {
+    setBusy(true); setRes(null)
+    try { const s = await api(`/demo/sample-record/${kind}`); setText(s.content); setName(`Sample: ${s.label}`); await check(s.content) }
+    catch (e) { setRes({ valid: false, type: 'unknown', reasons: [e.message] }); setBusy(false) }
+  }
+  const back = () => { if (window.history.length > 1) window.history.back(); else window.location.hash = '#/dashboard' }
   const load = f => { if (!f) return; setName(f.name); f.text().then(t => { setText(t); setRes(null) }) }
   const save = cp => {
     const url = URL.createObjectURL(new Blob([JSON.stringify(cp, null, 2)], { type: 'application/json' }))
@@ -29,7 +39,10 @@ export default function Check() {
     <div className="auth" style={{ gridTemplateColumns: '1fr' }}>
       <section className="auth-side" style={{ alignItems: 'flex-start' }}>
         <div className="stack" style={{ width: 'min(760px, 100%)', gap: 16 }}>
-          <div className="brand"><span className="brand-mark"><Vault size={17} /></span><div><b>ResearchVault AI</b><small>Check a research record</small></div></div>
+          <div className="row between" style={{ width: '100%' }}>
+            <div className="brand"><span className="brand-mark"><Vault size={17} /></span><div><b>ResearchVault AI</b><small>Check a research record</small></div></div>
+            <button type="button" className="btn ghost" onClick={back} aria-label="Go back"><ArrowLeft size={16} />Back</button>
+          </div>
           <div className="card stack">
             <h2 style={{ margin: 0 }}><FileSearch size={20} /> Check a record</h2>
             <p className="muted" style={{ margin: 0 }}>Upload a trust report (.json), a verifiable credential (.jwt) or a saved checkpoint (.json). We check its signature and whether the history it describes has changed since.</p>
@@ -39,7 +52,17 @@ export default function Check() {
               {name && <span className="small muted">{name}</span>}
             </div>
             <textarea className="input mono" rows={5} aria-label="Or paste the file's contents" placeholder="…or paste the file's contents here" value={text} onChange={e => { setText(e.target.value); setRes(null) }} style={{ fontSize: 12 }} />
-            <Btn kind="primary" icon={ShieldCheck} busy={busy} disabled={!text.trim()} onClick={check}>Check</Btn>
+            {demo && <div className="stack" style={{ gap: 6 }}>
+              <span className="small muted row" style={{ gap: 6 }}><FlaskConical size={14} />Try a sample (demo): each one fills the box and checks it</span>
+              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                <Btn kind="small" busy={busy} onClick={() => sample('report')}>Genuine trust report</Btn>
+                <Btn kind="small" busy={busy} onClick={() => sample('credential')}>Genuine credential</Btn>
+                <Btn kind="small" busy={busy} onClick={() => sample('checkpoint')}>Today's checkpoint</Btn>
+                <Btn kind="small" busy={busy} onClick={() => sample('tampered-report')}>Tampered report</Btn>
+                <Btn kind="small" busy={busy} onClick={() => sample('tampered-credential')}>Tampered credential</Btn>
+              </div>
+            </div>}
+            <Btn kind="primary" icon={ShieldCheck} busy={busy} disabled={!text.trim()} onClick={() => check()}>Check</Btn>
             {res && <Alert tone={res.valid ? 'ok' : 'bad'} icon={res.valid ? ShieldCheck : ShieldAlert}
               title={`${KIND[res.type] || 'File'}: ${res.valid ? 'valid' : 'not valid'}`}>
               {(res.reasons || []).map((r, i) => <div key={i}>{r}</div>)}
@@ -47,7 +70,7 @@ export default function Check() {
             </Alert>}
             <span className="small muted">Prefer not to trust this page? Run <span className="mono">tools/verify_record.py</span> with the public key from <a href="/api/ledger/public-key" target="_blank" rel="noreferrer">/api/ledger/public-key</a>.</span>
           </div>
-          <OfferCheck />
+          <OfferCheck demo={demo} />
           <div className="card stack">
             <h3><CalendarCheck size={16} />Daily signed checkpoints <small>save one today; it will expose any rewrite later</small></h3>
             {cps.length === 0 ? <p className="muted small" style={{ margin: 0 }}>Loading…</p> : cps.slice(0, 7).map(cp => (
@@ -63,7 +86,7 @@ export default function Check() {
 }
 
 // "Is this offer real?" Anyone can check a project number or invite link before joining or sharing documents.
-export function OfferCheck({ projectId, compact = false }) {
+export function OfferCheck({ projectId, compact = false, demo = false }) {
   const [q, setQ] = useState(projectId ? String(projectId) : '')
   const [o, setO] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -111,7 +134,12 @@ export function OfferCheck({ projectId, compact = false }) {
           <input className="input" style={{ flex: 1 }} aria-label="Project number or invite link" placeholder="Project number, project link or invite link" value={q}
             onChange={e => setQ(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') look(q) }} />
           <Btn icon={Search} busy={busy} disabled={!q.trim()} onClick={() => look(q)}>Check offer</Btn>
-        </div></>}
+        </div>
+        {demo && <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+          <span className="small muted">Try (demo):</span>
+          {[['1', 'Funded project 1'], ['3', 'Project 3 (paid out)'], ['4242', 'A fake project number']].map(([v, l]) =>
+            <Btn key={v} kind="small" busy={busy} onClick={() => { setQ(v); look(v) }}>{l}</Btn>)}
+        </div>}</>}
       {result}
       <ul className="small muted" style={{ margin: 0, paddingLeft: 18 }}>
         {(o?.rules?.length ? o.rules : ['ResearchVault never asks students or experts to pay a fee, deposit or \'training charge\' to join.',
