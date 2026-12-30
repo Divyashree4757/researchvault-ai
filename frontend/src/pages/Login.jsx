@@ -48,7 +48,7 @@ export default function Login() {
   return (
     <div className="auth">
       <section className="auth-art">
-        <div className="brand"><span className="brand-mark"><Vault size={17} /></span><div><b>ResearchVault AI</b><small>Gardenia 2K26 · Collaborative Research Ecosystem</small></div></div>
+        <div className="brand"><span className="brand-mark"><Vault size={17} /></span><div><b>ResearchVault AI</b><small>Collaborative Research Ecosystem</small></div></div>
         <div className="stack" style={{ gap: 14, position: 'relative', zIndex: 1 }}>
           <h1>Research that rewards the people who <em>actually</em> do it.</h1>
           <p>Sponsors, experts and students work in verified teams. AI helps, but every AI action has a human owner. Work, payment and credit are released together.</p>

@@ -4,7 +4,7 @@ import { api } from '../api.js'
 import { useApp, Btn, Alert } from '../ui.jsx'
 
 // Every button runs the REAL backend check against a clearly labelled synthetic sandbox project,
-// so judges can attack the platform without disturbing the live demo projects.
+// so visitors can attack the platform without disturbing the live demo projects.
 const TESTS = [
   ['prompt_injection', 'Test prompt injection', 'A file tells the agent to email the dataset.'],
   ['cross_project', 'Test cross-project access', "An agent on the sandbox asks for RV-001's workspace."],
@@ -22,7 +22,7 @@ export default function Stress() {
   const { user, toast, refresh } = useApp()
   const [res, setRes] = useState({})
   const [busy, setBusy] = useState('')
-  if (user.role !== 'admin') return <Alert tone="warn" title="The stress test is run from the admin account (judges log in as Platform Admin)." />
+  if (user.role !== 'admin') return <Alert tone="warn" title="The stress test is run from the admin account (log in as Platform Admin)." />
   const runTest = async k => {
     setBusy(k)
     try { const r = await api(`/stress/${k}`, { method: 'POST' }); setRes(x => ({ ...x, [k]: r })); refresh() }
@@ -32,7 +32,7 @@ export default function Stress() {
   return (
     <>
       <div className="page-head">
-        <div><div className="eyebrow row" style={{ gap: 6 }}><FlaskConical size={14} />Judge demo centre</div><h1>Trust & AI stress test</h1>
+        <div><div className="eyebrow row" style={{ gap: 6 }}><FlaskConical size={14} />Demo centre</div><h1>Trust & AI stress test</h1>
           <p className="sub" style={{ margin: '4px 0 0' }}>Each button runs the real backend check, not an animation, on a synthetic sandbox project (RV sandbox). Results show the evidence and the ledger entries written.</p></div>
         <Btn kind="gold" icon={PlayCircle} busy={!!busy} onClick={runAll}>Run all nine</Btn>
       </div>

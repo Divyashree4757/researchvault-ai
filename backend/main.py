@@ -2935,7 +2935,7 @@ def seed_history():
 
 
 def seed_other_models(ids):
-    """Two open projects so every engagement model in the handout can be shown: stipend and institutional credit."""
+    """Two open projects so every engagement model can be shown: stipend and institutional credit."""
     posts = [
         (ids["Priya Nair"], "Annotate 600 fundus images for a public teaching set",
          "Draw lesion boxes on 600 synthetic fundus images and write a short labelling guide for students.",
@@ -2944,7 +2944,7 @@ def seed_other_models(ids):
         (ids["Prof. Kavita Iyer"], "Final-year project: handwriting OCR for Kannada ration-card forms",
          "Build and evaluate an OCR pipeline for handwritten Kannada fields on scanned ration-card forms.",
          "Scanned sample forms with personal fields removed. Synthetic for the demo.", "institutional", 0, "confidential",
-         "Garden City University: 4 course credits (final-year project), granted on acceptance",
+         "Example Institute of Technology: 4 course credits (final-year project), granted on acceptance",
          ["ocr", "python", "deep learning"], ["Character accuracy ≥ 85%", "Report included"], "12 weeks", "About 10 hours a week"),
     ]
     for sponsor, title, summary, brief, model, budget, sens, inst, skills, targets, duration, tc in posts:
@@ -3374,7 +3374,7 @@ def sandbox():
         ids[name] = uid
     brief = "Synthetic stress-test data. Nothing here is real."
     pid = run("INSERT INTO projects (sponsor_id,title,summary,brief,brief_hash,model,budget,skills,duration,status,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-              (ids["Sandbox Sponsor"], SANDBOX_TITLE, "A sandbox where judges can attack the platform's checks without touching real projects.",
+              (ids["Sandbox Sponsor"], SANDBOX_TITLE, "A sandbox where visitors can attack the platform's checks without touching real projects.",
                brief, hashlib.sha256(brief.encode()).hexdigest(), "funded", 30000, dumps(["python", "computer vision"]), "1 week", "sandbox", t))
     run("INSERT INTO charters (project_id,version,terms,created_at) VALUES (?,?,?,?)",
         (pid, 1, dumps(seed.default_terms("funded", 30000, ["Accuracy ≥ 85%", "Inference ≤ 2 s", "Report included"], "confidential")), t))

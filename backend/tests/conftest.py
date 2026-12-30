@@ -33,7 +33,7 @@ EMAILS = {
     "rahul": "rahul@college.example",
     "rohan": "rohan@college.example",    # student who is not on the project team
     "admin": "admin@researchvault.example",
-    "kavita": "kavita@gcu.example",
+    "kavita": "kavita@eit.example",
     "sneha": "sneha@college.example",    # under 18
 }
 

@@ -9,7 +9,7 @@ RUN npm run build
 
 FROM python:3.12-slim
 ENV PYTHONUNBUFFERED=1
-# Demo mode is off unless the host sets DEMO_MODE=1 (render.yaml does, for the hackathon demo).
+# Demo mode is off unless the host sets DEMO_MODE=1 (render.yaml does, for the demo).
 WORKDIR /app
 COPY backend/requirements.txt backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt

@@ -2,7 +2,7 @@
 
 Trusted research collaboration for sponsors, experts and students: blind review, Fair Swap,
 accountable AI agents, a signed hash-chained ledger and verified research credit.
-Gardenia 2K26 Hackathon · Collaborative Research Ecosystem.
+An independent project.
 
 **Focus area: C. Fair rewards and governance**, built on a trust-and-integrity layer (A), with cooperating, approval-gated agents (B).
 "Most platforms store the work. ResearchVault stores the proof behind the work."
@@ -48,7 +48,7 @@ The FastAPI server also serves the built React app, so the whole platform runs a
 
 Notes:
 - On a free plan the disk is temporary: the database is re-seeded with the demo data whenever the service restarts or sleeps. Set `RV_DB_PATH` to a file on a persistent disk to keep data.
-- A free service sleeps after about 15 minutes idle; the first visit after that takes up to a minute. Open it a few minutes before presenting.
+- A free service sleeps after about 15 minutes idle; the first visit after that takes up to a minute. Open it a few minutes before showing it.
 - `DEMO_MODE=1` lets anyone with the link use the presenter shortcuts (log in as any demo user). All data is synthetic; set `DEMO_MODE=0` for anything real.
 
 ## Demo story (5 minutes)
@@ -57,7 +57,7 @@ Use "Viewing as" at the top right to switch people.
 
 1. **Post** (Priya, sponsor): the retinopathy project. Charter v1 is public; the brief is sealed (outsider Rohan sees only its hash).
 2. **Scope and match**: Run scoping agent → Approve → Run matching agent. Expert E02 is blocked for a declared conflict. Why? on each match % explains the score. Confirm team. **Dr. Meera** then reviews each proposed student blind (alias, skills, match, conflict status) and approves, sends back or rejects with a reason.
-3. **Charter**: every clause from the handout is listed. Try: cut payment to ₹0 → change alert, re-acceptance needed → Restore funded terms → accept (demo shortcut records each member).
+3. **Charter**: every clause is listed. Try: cut payment to ₹0 → change alert, re-acceptance needed → Restore funded terms → accept (demo shortcut records each member).
 4. **Fund**: Sprints → Lock ₹1,00,000 in escrow. No money, no work.
 5. **Work** (Ananya): Workspace. The agent runs on the self-hosted model because the data is Confidential. Ask agent → Approve and credit to me (AI label). Load file with hidden instruction → blocked and logged. Add a contribution: the AI-use declaration is required. Demo: add teammates' work (one copied, flagged 89%).
 6. **Catch** (Dr. Meera): Workspace → Reviewed: clear.
@@ -70,7 +70,7 @@ Use "Viewing as" at the top right to switch people.
 13. **Leak** (Admin): Demo: load a leaked file → Trace leak → traced to one member's copy. Ledger tab → Access log shows who opened what, and who was refused.
 14. **Passport** (Ananya): research credit, reputation, QR code → scan with a phone → public list of her verified contributions.
 
-## Agentic collaboration, review and integrity (final-round additions)
+## Agentic collaboration, review and integrity
 
 | Feature | Where | Backend | Human approval point |
 | --- | --- | --- | --- |
@@ -84,10 +84,9 @@ Use "Viewing as" at the top right to switch people.
 | Sprint results collected while contributing | Workspace → "Result this work shows" (optional); Sprints → submit form fills itself | `POST /api/projects/{id}/contributions` (`evidence`), `GET /api/milestones/{id}/evidence` | Values like "86.4% accuracy", "1.4 s", "Rs 4,800" or "report attached" are read from each contribution, or declared by its author, and logged (EVIDENCE). At submit, the team checks and can correct each value; each shows the contribution and ledger entry it came from. Empty fields are taken from the evidence on the server. |
 | Trust & AI stress test (9 live tests) | Trust & AI stress test (admin) | `POST /api/stress/{test}` | Runs the real checks on a labelled synthetic sandbox project. |
 
-## Corner cases (panel twist)
+## Corner cases
 
-The handout lists ten corner cases and says "the full list of 21 is in the detailed problem statement".
-That document is not in this repository, so only the ten below are claimed.
+These corner cases are handled:
 
 
 | Case | How to show it |
@@ -104,10 +103,10 @@ That document is not in this repository, so only the ten below are claimed.
 | Under 18 | Guardian consent required before joining a paid project (Sneha). |
 | Accepted work found copied later | Workspace → Challenge: credit frozen; Admin restores or revokes; revoke adds a correction entry and a clawback. |
 
-## What changed after Round 2, and why
+## Design changes, and why
 
 - **Focus area moved from A to C.** Reward, credit and governance logic is the most complete and best enforced part; trust features support it.
-- **Engagement models:** stipend/honorarium and institutional credit added next to funded and knowledge-sharing (the handout lists four).
+- **Engagement models:** stipend/honorarium and institutional credit added next to funded and knowledge-sharing.
 - **Charter:** now states schedule, people (roles, eligibility, time), authorship, data sensitivity, negative results, mediation and clawback.
 - **Data sensitivity labels** decide which AI model may see project content (Confidential and Restricted: self-hosted only).
 - **Verified Research Credit**, separate from money and reputation, backed by ledger entries, with challenge, freeze, restore and revoke.
@@ -158,6 +157,28 @@ reset). Each needs the right role (sponsor or admin) even in demo mode.
 | SQLite | PostgreSQL |
 
 All people, money and data are synthetic.
+
+## Production readiness and roadmap
+
+This is a working prototype, not a commercial product. Passing tests does not make it ready for real customers or real money.
+
+| Area | Now | Needed for production |
+| --- | --- | --- |
+| Login sessions | Token kept in browser storage | HTTP-only secure cookies |
+| API access | CORS allows every website | Only trusted domains |
+| Page security | No Content-Security-Policy | Move inline styles to CSS, then add the policy |
+| Passwords | PBKDF2 with 120,000 rounds | 600,000 rounds or Argon2id |
+| Payments and escrow | Simulated | Compliant payment provider and a licensed escrow partner |
+| Database | SQLite; old unsigned ledger entries show as broken | PostgreSQL and a one-time signed migration |
+| Reliability | Project and Dashboard pages can stay on "Loading" if the server fails | Retry and recovery |
+
+**Planned phases** (none of these is built yet)
+
+1. **Security hardening:** secure sessions, restricted CORS, CSP and stronger password hashing.
+2. **Financial infrastructure:** compliant payments, escrow partnership and transaction reconciliation.
+3. **AI improvements:** more reliable research evaluation, plagiarism detection and explainable scoring.
+4. **Scalability:** Redis, monitoring, backups, logging and recovery.
+5. **Real-world validation:** a pilot with universities, research teams and sponsors, with feedback and measured reliability.
 
 ## Quality: ECC review, tests and CI
 

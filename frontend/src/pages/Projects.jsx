@@ -83,7 +83,7 @@ export function NewProject() {
               <input id="np-budget" className="input" type="number" min="0" value={isPaid(f.model) ? f.budget : 0} disabled={!isPaid(f.model)} onChange={set('budget')} /></div>
           </div>
           {f.model === 'institutional' && <div className="field"><label htmlFor="np-inst">Institution and credit granted</label>
-            <input id="np-inst" className="input" placeholder="Garden City University: 4 course credits" value={f.institution} onChange={set('institution')} required /></div>}
+            <input id="np-inst" className="input" placeholder="Example Institute of Technology: 4 course credits" value={f.institution} onChange={set('institution')} required /></div>}
           {!isPaid(f.model) && <Alert tone="warn" title="Unpaid project">The project card and charter will say ₹0 plainly. Members acknowledge it separately when they join.</Alert>}
           <div className="grid g2" style={{ gap: 10 }}>
             <div className="field"><label htmlFor="np-sens">Data sensitivity</label>
