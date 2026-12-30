@@ -6,6 +6,7 @@ Every change writes a ledger entry. Run:  uvicorn main:app --reload --port 8000
 """
 import functools
 import hashlib
+import hmac
 import json
 import math
 import os
@@ -30,6 +31,7 @@ def _load_env():
 _load_env()
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response  # noqa: E402
+from fastapi.responses import JSONResponse  # noqa: E402
 import pdfgen  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
@@ -48,7 +50,7 @@ import rewards  # noqa: E402
 import resume_parser  # noqa: E402
 import seed  # noqa: E402
 import credits  # noqa: E402
-from auth import DEMO_PASSWORD, check_password, hash_password, make_token, read_claims  # noqa: E402
+from auth import DEMO_PASSWORD, check_password, hash_password, make_token, needs_rehash, read_claims  # noqa: E402
 import database  # noqa: E402
 from database import J, dumps, init_db, now, row, rows, run  # noqa: E402
 from seed import PAID_MODELS, MODEL_NAMES, SENSITIVITY  # noqa: E402
@@ -61,16 +63,38 @@ DEMO_MODE = os.environ.get("DEMO_MODE", "0") == "1"
 
 app = FastAPI(title="ResearchVault AI API", version="1.0",
               description="Trusted research collaboration: access gate, hash-chain ledger, escrow and Fair Swap.")
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+# The app and the API are served from one address, so no other website needs access. CORS_ORIGINS (comma-separated)
+# allows extra front-end addresses, for example a separate staging site. "*" is never accepted.
+CORS_ORIGINS = [o.strip().rstrip("/") for o in os.environ.get("CORS_ORIGINS", "").split(",") if o.strip() and o.strip() != "*"]
+if CORS_ORIGINS:
+    app.add_middleware(CORSMiddleware, allow_origins=CORS_ORIGINS, allow_credentials=True,
+                       allow_methods=["GET", "POST", "PUT", "DELETE"],
+                       allow_headers=["Content-Type", "Authorization", "X-CSRF-Token", "X-RV-Client"])
+
+# Content-Security-Policy: scripts only from this site (no inline scripts, no eval); styles from this site plus
+# Google Fonts; React's style props are set through the DOM, which CSP allows.
+CSP = "; ".join([
+    "default-src 'self'", "script-src 'self'", "style-src 'self' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:", "img-src 'self' data: blob:", "connect-src 'self'",
+    "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
+])
+
+
+def is_https(request) -> bool:
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").split(",")[0].strip() == "https"
 
 
 @app.middleware("http")
 async def security_headers(request, call_next):
-    """Basic browser hardening on every response: no MIME sniffing, no framing by other sites, no referrer leaks."""
+    """Browser hardening on every response: CSP, no MIME sniffing, no framing, no referrer leaks, HTTPS only."""
     response = await call_next(request)
+    response.headers.setdefault("Content-Security-Policy", CSP)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if is_https(request):
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
     return response
 
 def secure_demo_accounts():
@@ -115,11 +139,27 @@ def user_by_id(uid):
     return u
 
 
-def current_user(authorization: Optional[str] = Header(None)):
-    if not authorization or not authorization.startswith("Bearer "):
-        fail(401, "Log in first.")
+SESSION_COOKIE, CSRF_COOKIE = "rv_session", "rv_csrf"
+SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def current_user(request: Request, authorization: Optional[str] = Header(None)):
+    """Two ways in: a Bearer token (API clients and tests) or the HttpOnly session cookie (the web app).
+    A cookie is sent by the browser automatically, so a request that changes something must also carry the
+    CSRF token from the readable rv_csrf cookie in an X-CSRF-Token header (double-submit). Another site can
+    make the browser send the cookie but cannot read rv_csrf to copy it into the header."""
+    if authorization and authorization.startswith("Bearer "):
+        token = authorization[7:]
+    else:
+        token = request.cookies.get(SESSION_COOKIE)
+        if not token:
+            fail(401, "Log in first.")
+        if request.method not in SAFE_METHODS:
+            sent, expected = request.headers.get("x-csrf-token", ""), request.cookies.get(CSRF_COOKIE, "")
+            if not (sent and expected and hmac.compare_digest(sent, expected)):
+                fail(403, "This request is missing its security check. Reload the page and try again.")
     try:
-        claims = read_claims(authorization[7:])
+        claims = read_claims(token)
         uid = int(claims["uid"])
     except Exception:
         fail(401, "Your session has expired. Log in again.")
@@ -136,9 +176,34 @@ def session_token(uid):
     return make_token(uid, (u or {}).get("token_version") or 0)
 
 
-def optional_user(authorization: Optional[str] = Header(None)):
+def login_response(uid, request):
+    """Logs the browser in with an HttpOnly cookie (scripts on the page cannot read it). The web app sends
+    X-RV-Client: web and gets no token in the body; other API clients still get a Bearer token."""
+    import secrets as _secrets
+    token = session_token(uid)
+    web = request.headers.get("x-rv-client") == "web"
+    body = {"user": public_user(user_by_id(uid))}
+    if not web:
+        body["token"] = token
+    resp = JSONResponse(body)
+    secure = is_https(request)
+    age = 12 * 3600
+    resp.set_cookie(SESSION_COOKIE, token, max_age=age, httponly=True, secure=secure, samesite="lax", path="/")
+    resp.set_cookie(CSRF_COOKIE, _secrets.token_urlsafe(24), max_age=age, httponly=False, secure=secure, samesite="lax", path="/")
+    return resp
+
+
+@app.post("/api/logout")
+def logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    resp.delete_cookie(CSRF_COOKIE, path="/")
+    return resp
+
+
+def optional_user(request: Request, authorization: Optional[str] = Header(None)):
     try:
-        return current_user(authorization)
+        return current_user(request, authorization)
     except HTTPException:
         return None
 
@@ -322,12 +387,12 @@ def list_users():
 
 
 @app.post("/api/login")
-def login(body: LoginIn):
+def login(body: LoginIn, request: Request):
     """'Viewing as' switcher for the presenter. No password, so it exists only in demo mode."""
     require(DEMO_MODE, "Switching user without a password is a demo feature and is switched off.", 403)
     u = user_by_id(body.user_id)
     require(u, "No such user.", 404)
-    return {"token": session_token(u["id"]), "user": public_user(u)}
+    return login_response(u["id"], request)
 
 
 # Simple in-memory brake on password guessing: 5 failed attempts for one email from one address in 5 minutes
@@ -360,12 +425,14 @@ def login_password(body: PasswordLoginIn, request: Request):
         fail(401, "That email and password do not match. Check both and try again.")
     with _login_lock:
         LOGIN_FAILURES.pop(key, None)
-    return {"token": session_token(u["id"]), "user": public_user(user_by_id(u["id"]))}
+    if needs_rehash(u["password_hash"]):
+        run("UPDATE users SET password_hash=? WHERE id=?", (hash_password(body.password), u["id"]))
+    return login_response(u["id"], request)
 
 
 @app.post("/api/signup")
 @atomic
-def signup(body: SignupIn):
+def signup(body: SignupIn, request: Request):
     email = body.email.strip().lower()
     inv = None
     if body.invite:
@@ -402,7 +469,7 @@ def signup(body: SignupIn):
     if coi:
         log(0, "COI_DECLARED", uid, f"{{u:{uid}}} declared {len(coi)} conflict(s) of interest: " + ", ".join(c["org"] for c in coi),
             public=True, user_id=uid)
-    return {"token": session_token(uid), "user": public_user(user_by_id(uid))}
+    return login_response(uid, request)
 
 
 @app.get("/api/me")
@@ -840,7 +907,14 @@ def accept_charter(pid: int, body: AcceptIn, u=Depends(current_user)):
     return {"ok": True}
 
 
+MAX_EMBARGO_MONTHS = 12
+MIN_STUDENT_POOL_PCT = 50   # students always receive at least half of every sprint's money
+
+
 class CharterChangeIn(BaseModel):
+    embargo_months: Optional[Annotated[int, Field(ge=0, le=MAX_EMBARGO_MONTHS)]] = None
+    expert_share: Optional[Annotated[float, Field(ge=0, le=60)]] = None
+    equal_share: Optional[Annotated[float, Field(ge=20, le=100)]] = None
     engagement: Optional[str] = None
     budget: Optional[Rupees] = None
     sensitivity: Optional[str] = None
@@ -861,7 +935,23 @@ def describe_change(old, new):
         out.append(f"Data sensitivity: {old.get('sensitivity')} → {new.get('sensitivity')}")
     if old.get("acceptance_window_hours") != new.get("acceptance_window_hours"):
         out.append(f"Acceptance window: {old.get('acceptance_window_hours')} h → {new.get('acceptance_window_hours')} h")
+    if old.get("embargo_months", 3) != new.get("embargo_months", 3):
+        out.append(f"Embargo: {old.get('embargo_months', 3)} → {new.get('embargo_months', 3)} months")
+    o, n = old.get("split", {}), new.get("split", {})
+    if (o.get("expert"), o.get("equal")) != (n.get("expert"), n.get("equal")) and old.get("engagement") == new.get("engagement"):
+        parts = []
+        if o.get("expert") != n.get("expert"):
+            parts.append(f"expert {o.get('expert')}% → {n.get('expert')}%")
+        if o.get("equal") != n.get("equal"):
+            parts.append(f"students' equal part {o.get('equal')}% → {n.get('equal')}%")
+        out.append("Split: " + ", ".join(parts))
     return out
+
+
+def student_pool_pct(split) -> float:
+    """Share of a sprint's money that goes to students after the platform fee, AI reserve and expert share."""
+    after_fees = 100 - split.get("platform", 10) - split.get("ai_reserve", 5)
+    return round(after_fees * (100 - split.get("expert", 30)) / 100, 2)
 
 
 @app.post("/api/projects/{pid}/charter")
@@ -884,6 +974,22 @@ def change_charter(pid: int, body: CharterChangeIn, u=Depends(current_user)):
         terms["targets"] = body.targets
     if body.acceptance_window_hours is not None:
         terms["acceptance_window_hours"] = body.acceptance_window_hours
+    if body.embargo_months is not None:
+        terms["embargo_months"] = body.embargo_months
+        terms["ip"] = seed.ip_terms(body.embargo_months)
+    if body.expert_share is not None or body.equal_share is not None:
+        require(terms["engagement"] != "stipend" or body.expert_share in (None, 0),
+                "A stipend is shared equally by the students; it has no expert share.", 400)
+        split = dict(terms.get("split", {}))
+        tidy = lambda x: int(x) if float(x).is_integer() else x  # noqa: E731  (50.0 → 50 in the charter text)
+        if body.expert_share is not None:
+            split["expert"] = tidy(body.expert_share)
+        if body.equal_share is not None:
+            split["equal"] = tidy(body.equal_share)
+        pool = student_pool_pct(split)
+        require(pool >= MIN_STUDENT_POOL_PCT, f"Students must receive at least {MIN_STUDENT_POOL_PCT}% of every sprint; "
+                f"this split leaves them {pool}%. Lower the expert share.", 400)
+        terms["split"] = split
     changes = describe_change(c["terms"], terms)
     require(changes, "Nothing changed.", 400)
     v = c["version"] + 1
@@ -1062,6 +1168,54 @@ def submit_sprint(mid: int, body: SubmitIn, u=Depends(current_user)):
 class ReviewIn(BaseModel):
     weights: Dict[int, Percent]
     scores: Dict[int, Score] = {}
+    confirm: bool = False   # the expert has read the review checks and records the review anyway
+
+
+def review_checks(p, m, expert, students, weights, scores):
+    """Rule-based checks on a blind review (no AI decides anything). Each one names a pattern that often means a
+    mistake or favouritism; the expert can still confirm, and the confirmation is recorded for the admin."""
+    viewer = expert
+    alias = {s: name_for(s, viewer, p) for s in students}
+    counts = {s: 0 for s in students}
+    for r in rows("SELECT owner_id, COUNT(*) n FROM contributions WHERE milestone_id=? GROUP BY owner_id", (m["id"],)):
+        if r["owner_id"] in counts:
+            counts[r["owner_id"]] = r["n"]
+    out = []
+    for s in students:
+        w = weights.get(s, 0)
+        if w > 0 and not counts[s]:
+            out.append(f"You gave {round(w)}% to {alias[s]}, who has no contributions in this sprint.")
+        if counts[s] and w == 0:
+            out.append(f"{alias[s]} made {counts[s]} contribution(s) but gets 0%.")
+    if len(students) >= 2 and scores:
+        top = max(scores.values())
+        tops = [s for s, v in scores.items() if v == top]
+        low = min(weights.get(s, 0) for s in students)
+        lows = [s for s in students if weights.get(s, 0) == low]
+        if len(tops) == 1 and len(lows) == 1 and tops == lows and len(set(weights.values())) > 1:
+            out.append(f"{alias[tops[0]]} has the highest score but the lowest weight. Check that the two agree.")
+    got = rows("SELECT shares FROM peer_ratings WHERE milestone_id=?", (m["id"],))
+    if len(got) >= 2:
+        received = {s: [] for s in students}
+        for g in got:
+            for k, v in J(g["shares"], {}).items():
+                if int(k) in received:
+                    received[int(k)].append(v)
+        avgs = {s: sum(v) / len(v) for s, v in received.items() if v}
+        total = sum(avgs.values()) or 1
+        for s, a in avgs.items():
+            implied = 100 * a / total
+            if abs(weights.get(s, 0) - implied) >= 25:
+                out.append(f"Your weight for {alias[s]} ({round(weights.get(s, 0))}%) is far from what teammates report "
+                           f"(about {round(implied)}%). Look at the evidence again.")
+    org = (expert.get("org") or "").strip().lower()
+    if org:
+        for s in students:
+            su = user_by_id(s) or {}
+            if weights.get(s, 0) >= 50 and (su.get("org") or "").strip().lower() == org:
+                out.append(f"{alias[s]} is from your own organisation and gets {round(weights[s])}%. "
+                           "Declare the connection or ask the admin for a second reviewer.")
+    return out
 
 
 @app.post("/api/milestones/{mid}/review")
@@ -1078,6 +1232,13 @@ def review_sprint(mid: int, body: ReviewIn, u=Depends(current_user)):
     require(set(body.scores) <= set(students), "Scores can only be given to this sprint's students.", 400)
     total = sum(body.weights.values())
     require(abs(total - 100) <= 1, f"Weights must add up to 100% (now {round(total)}%).", 400)
+    warnings = review_checks(p, m, u, students, dict(body.weights), dict(body.scores))
+    if warnings and not body.confirm:
+        raise HTTPException(409, detail={"code": "review_checks", "message": "Check these points before recording the review.",
+                                         "warnings": warnings})
+    if warnings:
+        log(p["id"], "REVIEW_CHECKS_CONFIRMED", u["id"], f"{{u:{u['id']}}} recorded the review of {m['title']} despite "
+            f"{len(warnings)} check(s): " + " | ".join(warnings), milestone=mid)
     run("UPDATE milestones SET weights=?, scores=? WHERE id=?",
         (dumps({str(k): v for k, v in body.weights.items()}), dumps({str(k): v for k, v in body.scores.items()}), mid))
     parts = ", ".join(f"{{u:{k}}} {round(v)}%" for k, v in body.weights.items())
@@ -4013,6 +4174,8 @@ def sprint_quote(mid: int, u=Depends(current_user)):
             "lines": quote_lines(amount, terms, has_expert) if paid else [],
             "kill_fee_pct": terms.get("kill_fee_pct", 50),
             "acceptance_window_hours": terms.get("acceptance_window_hours", 72),
+            "student_share_pct": student_pool_pct(terms.get("split", {})) if paid else 0,
+            "student_minimum_pct": MIN_STUDENT_POOL_PCT,
             "note": "Nothing else is charged to students or experts." if paid else
                     "This project is unpaid: no money is locked and nobody is charged."}
 

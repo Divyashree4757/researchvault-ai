@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { Vault, AlertCircle, UserPlus, KeyRound, CheckCircle2, Copy, Link2 } from 'lucide-react'
-import { api, setToken, parseCoi } from '../api.js'
+import { api, parseCoi } from '../api.js'
 import { Btn, Pill, Alert } from '../ui.jsx'
 import { OfferCheck } from './Check.jsx'
 
@@ -30,9 +30,9 @@ export function Join({ token }) {
   const submit = async e => {
     e.preventDefault(); setErr(''); setBusy(true)
     try {
-      const r = await api('/signup', { method: 'POST', body: { ...f, role: inv.role, invite: token,
+      await api('/signup', { method: 'POST', body: { ...f, role: inv.role, invite: token,
         skills: f.skills.split(',').map(s => s.trim()).filter(Boolean), coi: parseCoi(f.coi) } })
-      setToken(r.token); window.location.hash = '#/dashboard'; window.location.reload()
+      window.location.hash = '#/dashboard'; window.location.reload()
     } catch (x) { setErr(x.message); setBusy(false) }
   }
   if (!inv) return <Shell><p className="muted">Checking your invite…</p></Shell>

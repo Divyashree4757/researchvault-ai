@@ -1,25 +1,35 @@
-// Small wrapper around fetch. The token is the logged-in user's pass; the backend checks it on every call.
-let token = localStorage.getItem('rv_token') || ''
+// Small wrapper around fetch. The login lives in an HttpOnly cookie that page scripts cannot read, so a
+// script injected into the page cannot steal it. Requests that change something also send the CSRF token
+// from the readable rv_csrf cookie; another website cannot read it, so it cannot forge those requests.
+try { localStorage.removeItem('rv_token') } catch { /* private window */ } // tokens from older versions
 
-export function setToken(t) {
-  token = t || ''
-  if (t) localStorage.setItem('rv_token', t)
-  else localStorage.removeItem('rv_token')
+function csrf() {
+  return decodeURIComponent((document.cookie.match(/(?:^|;\s*)rv_csrf=([^;]+)/) || [])[1] || '')
+}
+
+function headers(json = true) {
+  return { ...(json ? { 'Content-Type': 'application/json' } : {}), 'X-RV-Client': 'web', 'X-CSRF-Token': csrf() }
+}
+
+export async function logoutSession() {
+  try { await fetch('/api/logout', { method: 'POST', headers: headers(), credentials: 'same-origin' }) } catch { /* offline */ }
 }
 
 export async function api(path, { method = 'GET', body } = {}) {
   const res = await fetch('/api' + path, {
     method,
-    headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    credentials: 'same-origin',
+    headers: headers(),
     body: body !== undefined ? JSON.stringify(body) : undefined,
   })
   let data = {}
   try { data = await res.json() } catch { /* empty body */ }
   if (!res.ok) {
     const d = data.detail
-    const msg = Array.isArray(d) ? d.map(x => x.msg).join('; ') : d || `Request failed (${res.status})`
+    const msg = Array.isArray(d) ? d.map(x => x.msg).join('; ') : (d && typeof d === 'object' ? d.message : d) || `Request failed (${res.status})`
     const err = new Error(msg)
     err.status = res.status
+    if (d && typeof d === 'object' && !Array.isArray(d)) err.data = d
     throw err
   }
   return data
@@ -54,7 +64,7 @@ export const coiText = list => (list || []).map(c => `${c.org}: ${c.reason}`).jo
 
 // Downloads a protected file (watermarked per viewer) and saves it.
 export async function download(path, fallback = 'download') {
-  const res = await fetch('/api' + path, { headers: token ? { Authorization: 'Bearer ' + token } : {} })
+  const res = await fetch('/api' + path, { headers: headers(false), credentials: 'same-origin' })
   if (!res.ok) {
     let msg = `Download failed (${res.status})`
     try { msg = (await res.json()).detail || msg } catch { /* not JSON */ }

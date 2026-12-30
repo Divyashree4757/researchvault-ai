@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { ShieldCheck, Repeat, Link2, Vault, Eye, EyeOff, AlertCircle, RotateCcw, LogIn, UserPlus, ChevronDown } from 'lucide-react'
-import { api, setToken, parseCoi } from '../api.js'
+import { api, logoutSession, parseCoi } from '../api.js'
 import { useApp, Avatar, Btn, Pill } from '../ui.jsx'
 
 const DEMO_PASSWORD = 'demo1234'
@@ -17,7 +17,7 @@ export default function Login() {
   const [all, setAll] = useState(false)
   const [f, setF] = useState({ name: '', email: '', password: '', role: 'student', org: '', skills: '', is_minor: false, coi: '' })
 
-  const finish = r => { setToken(r.token); window.location.hash = '#/dashboard'; window.location.reload() }
+  const finish = () => { window.location.hash = '#/dashboard'; window.location.reload() }
   const login = async (e, em = email, pw = password) => {
     e?.preventDefault(); setErr(''); setBusy(true)
     try { finish(await api('/login/password', { method: 'POST', body: { email: em, password: pw } })) }
@@ -27,9 +27,9 @@ export default function Login() {
   const signup = async e => {
     e.preventDefault(); setErr(''); setBusy(true)
     try {
-      const r = await api('/signup', { method: 'POST', body: { ...f, skills: f.skills.split(',').map(s => s.trim()).filter(Boolean), coi: parseCoi(f.coi) } })
+      await api('/signup', { method: 'POST', body: { ...f, skills: f.skills.split(',').map(s => s.trim()).filter(Boolean), coi: parseCoi(f.coi) } })
       toast('Account created. An admin must verify you before you can apply or post.')
-      finish(r)
+      finish()
     } catch (x) { setErr(x.message); setBusy(false) }
   }
   const reset = async () => {
@@ -37,8 +37,8 @@ export default function Login() {
     try {
       // Reset needs an admin; on the demo login page we sign in as the demo admin just for this call.
       const admin = users.find(u => u.role === 'admin')
-      const r = await api('/login/password', { method: 'POST', body: { email: admin?.email || '', password: DEMO_PASSWORD } })
-      setToken(r.token); await api('/demo/reset', { method: 'POST' }); setToken('')
+      await api('/login/password', { method: 'POST', body: { email: admin?.email || '', password: DEMO_PASSWORD } })
+      await api('/demo/reset', { method: 'POST' }); await logoutSession()
       await loadUsers(); toast('Demo data reset to the starting point')
     }
     catch (x) { toast(x.message, true) } finally { setBusy(false) }

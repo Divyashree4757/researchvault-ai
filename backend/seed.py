@@ -26,6 +26,11 @@ def ai_policy(sensitivity):
                else "Approved model: self-hosted only. Hosted models such as Gemini are blocked for this project."))
 
 
+def ip_terms(months: int) -> str:
+    return ("Sponsor gets an exclusive licence on payment; contributors keep portfolio and publication rights "
+            + (f"after a {months}-month embargo" if months else "immediately (no embargo)"))
+
+
 def default_terms(model: str, budget: int, targets: list, sensitivity: str = "confidential", institution: str = "",
                   duration: str = "", time_commitment: str = ""):
     paid = model in PAID_MODELS
@@ -49,7 +54,8 @@ def default_terms(model: str, budget: int, targets: list, sensitivity: str = "co
                    "eligibility": "Verified identity; listed skills; no declared conflict of interest; under-18 participants need guardian consent for paid work",
                    "time_commitment": time_commitment or "About 8–10 hours a week"},
         "split": split,
-        "ip": "Sponsor gets an exclusive licence on payment; contributors keep portfolio and publication rights after a 3-month embargo",
+        "ip": ip_terms(3),
+        "embargo_months": 3,
         "authorship": "Co-authorship in the order of blind review weights; the expert lead is senior author",
         "confidentiality": "Brief and dataset are confidential; each member gets a fingerprinted copy; every view and download is logged",
         "sensitivity": sensitivity,

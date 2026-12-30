@@ -181,6 +181,9 @@ The ledger is tamper-evident, not tamper-proof: a saved checkpoint or report exp
 | Unequal effort in student teams | Students split 100 points between teammates; the expert sees averages only (never who gave what) and a flag for anyone rated far below an even share. Advisory: the blind review still decides |
 | Fake internship and research offers | Public offer check by project number or invite link: verified sponsor, money actually in escrow, record intact, and a reminder that ResearchVault never charges students to join |
 | Authorship disputes | Already covered: the charter fixes authorship order before work starts and every member must accept it |
+| Long publication embargoes | The sponsor can set an embargo of 0 to 12 months, never more |
+| Senior people taking most of the money | Students always receive at least 50% of every sprint, and at least 20% of their pool is shared equally |
+| Careless or biased reviews | Rule-based checks before a review counts: weight for someone with no work, a contributor given 0%, scores that contradict weights, weights far from teammates' ratings, or a large share to someone from the expert's own organisation. The expert can confirm anyway; the confirmation is recorded for the admin |
 
 ## Production readiness and roadmap
 
@@ -188,17 +191,17 @@ This is a working prototype, not a commercial product. Passing tests does not ma
 
 | Area | Now | Needed for production |
 | --- | --- | --- |
-| Login sessions | Token kept in browser storage | HTTP-only secure cookies |
-| API access | CORS allows every website | Only trusted domains |
-| Page security | No Content-Security-Policy | Move inline styles to CSS, then add the policy |
-| Passwords | PBKDF2 with 120,000 rounds | 600,000 rounds or Argon2id |
+| Login sessions | Done: HttpOnly, SameSite=Lax cookie (Secure over HTTPS) with a double-submit CSRF check | Server-side session list to sign out one device |
+| API access | Done: no other website allowed unless listed in `CORS_ORIGINS` | – |
+| Page security | Done: Content-Security-Policy (scripts only from the site), HSTS over HTTPS, no framing | Self-host the Google fonts to drop the last outside source |
+| Passwords | Done: Argon2id (19 MiB, 2 passes); old PBKDF2 hashes are upgraded at the next login | – |
 | Payments and escrow | Simulated | Compliant payment provider and a licensed escrow partner |
 | Database | SQLite; old unsigned ledger entries show as broken | PostgreSQL and a one-time signed migration |
 | Reliability | Project and Dashboard pages can stay on "Loading" if the server fails | Retry and recovery |
 
-**Planned phases** (none of these is built yet)
+**Planned phases** (phase 1 is built; the others are not)
 
-1. **Security hardening:** secure sessions, restricted CORS, CSP and stronger password hashing.
+1. **Security hardening (built):** cookie sessions with CSRF check, restricted CORS, CSP and Argon2id passwords.
 2. **Financial infrastructure:** compliant payments, escrow partnership and transaction reconciliation.
 3. **AI improvements:** more reliable research evaluation, plagiarism detection and explainable scoring.
 4. **Scalability:** Redis, monitoring, backups, logging and recovery.
@@ -216,7 +219,7 @@ cd backend && pip install -r requirements-dev.txt && python -m pytest -q --cov=.
 cd frontend && npm run lint
 ```
 
-151 backend tests (unit, API, security, corner cases, the 9 stress-test attacks, pilot, verifiable records and fairness), 83% line coverage of the backend. GitHub Actions
+176 backend tests (unit, API, security, corner cases, the 9 stress-test attacks, pilot, verifiable records, fairness and hardening), 84% line coverage of the backend. GitHub Actions
 (`.github/workflows/ci.yml`) runs the tests, Python lint, ESLint and the production build on every push.
 
 ## AI tools used

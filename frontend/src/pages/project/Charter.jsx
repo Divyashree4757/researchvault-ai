@@ -87,6 +87,7 @@ export default function Charter({ p, me }) {
                   ? <Btn kind="danger" busy={busy} as="sponsor" onClick={() => run(() => api(`/projects/${p.id}/charter`, { method: 'POST', body: { engagement: 'knowledge' } }), r => 'Charter changed. Members must re-accept.' + (r.escrow?.length ? ' ' + r.escrow.join('; ') + '.' : ''))}>Try: cut payment to ₹0</Btn>
                   : <Btn kind="gold" busy={busy} as="sponsor" onClick={() => run(() => api(`/projects/${p.id}/charter`, { method: 'POST', body: { engagement: 'funded', budget: p.charter_versions.find(v => v.terms.budget)?.terms.budget || 100000 } }), 'Funded terms restored as a new version')}>Restore funded terms</Btn>}
               </div>
+              <TermsEditor p={p} t={t} funded={funded} run={run} busy={busy} />
             </div>
           )}
           {(me.is_sponsor || me.role === 'admin') && !funded && p.milestones.some(m => m.status === 'accepted') && <Commercialise p={p} />}
@@ -118,6 +119,37 @@ function Commercialise({ p }) {
           d => `${inr(d.pool)} shared with ${d.shares.length} contributors and recorded in the ledger`, setR)}>Declare commercial use</Btn>
       </div>
       {r && r.shares.map(x => <div key={x.user_id} className="row between small"><span><b>{x.name}</b> · {x.explanation}</span><b>{inr(x.amount)}</b></div>)}
+    </div>
+  )
+}
+
+// Limits that protect students: embargo at most 12 months; students always get at least half of each sprint.
+function TermsEditor({ p, t, funded, run, busy }) {
+  const sp = t.split || {}
+  const [emb, setEmb] = useState(t.embargo_months ?? 3)
+  const [ex, setEx] = useState(sp.expert ?? 30)
+  const [eq, setEq] = useState(sp.equal ?? 40)
+  const pool = Math.round((100 - (sp.platform ?? 10) - (sp.ai_reserve ?? 5)) * (100 - Number(ex || 0))) / 100
+  const canSplit = funded && t.engagement !== 'stipend'
+  const body = {}
+  if (Number(emb) !== (t.embargo_months ?? 3)) body.embargo_months = Number(emb)
+  if (canSplit && Number(ex) !== sp.expert) body.expert_share = Number(ex)
+  if (canSplit && Number(eq) !== sp.equal) body.equal_share = Number(eq)
+  return (
+    <div className="stack" style={{ gap: 8, borderTop: '1px solid var(--line)', paddingTop: 10 }}>
+      <div className="row" style={{ gap: 12, flexWrap: 'wrap' }}>
+        <div className="field"><label htmlFor="tm-emb">Publication embargo (months, max 12)</label>
+          <input id="tm-emb" className="input" type="number" min="0" max="12" style={{ width: 110 }} value={emb} onChange={e => setEmb(e.target.value)} /></div>
+        {canSplit && <div className="field"><label htmlFor="tm-ex">Expert share (%)</label>
+          <input id="tm-ex" className="input" type="number" min="0" max="60" style={{ width: 110 }} value={ex} onChange={e => setEx(e.target.value)} /></div>}
+        {canSplit && <div className="field"><label htmlFor="tm-eq">Students' equal part (%, min 20)</label>
+          <input id="tm-eq" className="input" type="number" min="20" max="100" style={{ width: 110 }} value={eq} onChange={e => setEq(e.target.value)} /></div>}
+      </div>
+      {canSplit && <span className="small" style={{ color: pool < 50 ? 'var(--bad)' : 'var(--muted)' }}>
+        Students would receive {pool}% of each sprint (minimum 50%).</span>}
+      <div><Btn kind="small" busy={busy} as="sponsor" disabled={!Object.keys(body).length || Number(emb) > 12 || Number(emb) < 0 || (canSplit && (pool < 50 || Number(eq) < 20))}
+        onClick={() => run(() => api(`/projects/${p.id}/charter`, { method: 'POST', body }), r => `Charter v${r.version}: ${r.changes.join('; ')}. Members must re-accept.`)}>
+        Propose these terms</Btn></div>
     </div>
   )
 }

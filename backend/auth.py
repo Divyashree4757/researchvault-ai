@@ -56,15 +56,36 @@ def read_token(token: str) -> int:
 DEMO_PASSWORD = "demo1234"
 
 
+# Argon2id with the OWASP minimum settings (19 MiB memory, 2 passes, 1 lane): about 50 ms per check, and far
+# harder to brute-force on GPUs than PBKDF2. Stored as argon2id$m$t$p$salt$hash.
+ARGON_M, ARGON_T, ARGON_P = 19 * 1024, 2, 1
+
+
+def _argon(password: str, salt: bytes, m=ARGON_M, t=ARGON_T, p=ARGON_P) -> bytes:
+    from cryptography.hazmat.primitives.kdf.argon2 import Argon2id
+    return Argon2id(salt=salt, length=32, iterations=t, lanes=p, memory_cost=m).derive(password.encode())
+
+
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode(), salt, 120_000)
-    return salt.hex() + "$" + digest.hex()
+    return f"argon2id${ARGON_M}${ARGON_T}${ARGON_P}${salt.hex()}${_argon(password, salt).hex()}"
+
+
+def needs_rehash(stored: str) -> bool:
+    """True for old PBKDF2 hashes and Argon2id hashes made with weaker settings; they are upgraded at the next login."""
+    parts = (stored or "").split("$")
+    return not (len(parts) == 6 and parts[0] == "argon2id" and
+                (int(parts[1]), int(parts[2]), int(parts[3])) >= (ARGON_M, ARGON_T, ARGON_P))
 
 
 def check_password(password: str, stored: str) -> bool:
     try:
-        salt_hex, digest_hex = stored.split("$")
+        parts = stored.split("$")
+        if parts[0] == "argon2id":
+            _, m, t, p, salt_hex, digest_hex = parts
+            digest = _argon(password, bytes.fromhex(salt_hex), int(m), int(t), int(p))
+            return hmac.compare_digest(digest.hex(), digest_hex)
+        salt_hex, digest_hex = parts  # legacy PBKDF2-SHA256, 120,000 rounds
         digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt_hex), 120_000)
         return hmac.compare_digest(digest.hex(), digest_hex)
     except Exception:

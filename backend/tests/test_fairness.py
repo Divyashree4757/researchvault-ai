@@ -5,7 +5,6 @@
 3. Unequal effort in student teams: students rate each other's share; the expert sees the summary.
 4. Fake offers: anyone can check a project offer publicly before joining.
 """
-import pytest
 
 from conftest import start_project_one
 from helpers import contribute, run_sprint_to_review

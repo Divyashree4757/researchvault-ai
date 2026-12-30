@@ -16,7 +16,7 @@ This project uses **ECC (Everything Claude Code)** by Affaan Mustafa (MIT, githu
 ```bash
 # backend (from backend/)
 pip install -r requirements-dev.txt
-python -m pytest -q --cov=. --cov-fail-under=80   # 151 tests, about 75 s
+python -m pytest -q --cov=. --cov-fail-under=80   # 176 tests, about 95 s
 python -m pyflakes *.py tests/*.py ../tools/*.py
 DEMO_MODE=1 uvicorn main:app --port 8000
 
@@ -61,7 +61,11 @@ CI (`.github/workflows/ci.yml`) runs all of the above on every push.
 10. **Signed records stay checkable offline.** Trust reports and checkpoints sign the SHA-256 of canonical JSON;
     credentials are EdDSA `vc+jwt`. `tools/verify_record.py` must keep passing (`tests/test_record.py`).
 11. **Fairness rules** (`tests/test_fairness.py`): cancelling after submitted work pays the kill fee; individual peer
-    ratings are never shown to anyone or written to the ledger; nobody is ever charged to join.
+    ratings are never shown to anyone or written to the ledger; nobody is ever charged to join; embargo at most
+    12 months; students get at least 50% of every sprint (`tests/test_fairness_terms.py`).
+12. **Sessions** (`tests/test_hardening.py`): the web app logs in with the HttpOnly `rv_session` cookie and must
+    send `X-CSRF-Token` (copied from the `rv_csrf` cookie) on every request that changes something. Never put a
+    token in localStorage again. Never set CORS to `*`. Keep the CSP free of `unsafe-inline` scripts and `unsafe-eval`.
 
 ## Layout
 

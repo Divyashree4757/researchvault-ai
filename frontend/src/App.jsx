@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { FolderKanban, Link2, IdCard, ShieldCheck, LogOut, Vault, Users, Bot, LayoutDashboard, UserCircle, GraduationCap, FlaskConical , FileSearch } from 'lucide-react'
-import { api, setToken } from './api.js'
+import { api, logoutSession } from './api.js'
 import { Ctx, useToasts, Avatar, Pill } from './ui.jsx'
 import Login from './pages/Login.jsx'
 import Projects, { NewProject } from './pages/Projects.jsx'
@@ -44,17 +44,17 @@ export default function App() {
     api('/health').then(setHealth).catch(() => setHealth(null))
     loadUsers()
     // Only a rejected token logs the user out; a network hiccup or server error keeps them signed in.
-    api('/me').then(setUser).catch(e => { if (e.status === 401 || e.status === 403) setToken('') }).finally(() => setChecked(true))
+    api('/me').then(setUser).catch(() => setUser(null)).finally(() => setChecked(true))
   }, [loadUsers])
 
   const login = useCallback(async id => {
     const r = await api('/login', { method: 'POST', body: { user_id: Number(id) } })
-    setToken(r.token); setUser(r.user); refresh()
+    setUser(r.user); refresh()
     const here = (window.location.hash || '').replace(/^#\/?/, '').split('/')[0]
     if (!here || here === 'login' || here === 'logged-out') go('dashboard')
     return r.user
   }, [refresh])
-  const logout = () => { setToken(''); setUser(null); go('logged-out') }
+  const logout = () => { logoutSession().finally(() => { setUser(null); go('logged-out') }) }
 
   const ctx = useMemo(() => ({ user, users, toast, refresh, tick, login, loadUsers, health }),
     [user, users, toast, refresh, tick, login, loadUsers, health])

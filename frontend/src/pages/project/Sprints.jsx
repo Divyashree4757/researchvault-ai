@@ -132,6 +132,7 @@ function Submitted({ m, p, me, contribs, run, busy }) {
   const [mode, setMode] = useState('')
   const [crit, setCrit] = useState('')
   const [reason, setReason] = useState('')
+  const [checks, setChecks] = useState(null)
   const reviewed = Object.keys(m.weights || {}).length > 0
   const isExpert = me.kind === 'expert' && me.can_act
   const total = Object.values(w).reduce((a, b) => a + Number(b || 0), 0)
@@ -165,9 +166,18 @@ function Submitted({ m, p, me, contribs, run, busy }) {
                   <span className="small muted">{contribs.filter(c => c.owner === s.name).map(c => c.title).join('; ') || 'No contributions in this sprint'}</span>
                 </div>))}
               <div className="row"><Btn kind="primary" busy={busy} disabled={Math.abs(total - 100) > 1} as="expert"
-                onClick={() => run(() => api(`/milestones/${m.id}/review`, { method: 'POST', body: {
-                  weights: Object.fromEntries(Object.entries(w).map(([k, v]) => [k, Number(v)])), scores: Object.fromEntries(Object.entries(sc).map(([k, v]) => [k, Number(v)])) } }), 'Blind review recorded')}>
+                onClick={() => { setChecks(null); run(() => api(`/milestones/${m.id}/review`, { method: 'POST', body: {
+                  weights: Object.fromEntries(Object.entries(w).map(([k, v]) => [k, Number(v)])), scores: Object.fromEntries(Object.entries(sc).map(([k, v]) => [k, Number(v)])) } })
+                  .catch(e => { if (e.data?.code === 'review_checks') { setChecks(e.data.warnings); return null } throw e }),
+                  r => r ? 'Blind review recorded' : 'Check the points below before recording') }}>
                 Record review</Btn><span className="small muted">Total {total}%</span></div>
+              {checks && <Alert tone="warn" title="Review checks">
+                <ul style={{ margin: '4px 0 8px', paddingLeft: 18 }}>{checks.map(c => <li key={c}>{c}</li>)}</ul>
+                <div className="row"><span className="small muted">Change the weights above, or record anyway. Confirmed checks are shown to the admin.</span>
+                  <Btn kind="small" busy={busy} as="expert" onClick={() => run(() => api(`/milestones/${m.id}/review`, { method: 'POST', body: {
+                    weights: Object.fromEntries(Object.entries(w).map(([k, v]) => [k, Number(v)])), scores: Object.fromEntries(Object.entries(sc).map(([k, v]) => [k, Number(v)])), confirm: true } }),
+                    'Blind review recorded with the checks noted', () => setChecks(null))}>Record anyway</Btn></div>
+              </Alert>}
             </div>
           ) : reviewed ? (
             <div className="tbl"><table><tbody>{students.map(s => <tr key={s.user_id}><td>{s.name}</td><td className="num">{m.weights[s.user_id] ?? 0}%</td><td className="num">{m.scores?.[s.user_id] ?? '–'}/10</td></tr>)}</tbody></table></div>
@@ -318,7 +328,7 @@ function PriceBreakdown({ m }) {
         {q.lines.map(l => <tr key={l.label}><td>{l.label}<div className="small muted">{l.explanation}</div></td><td className="num">{inr(l.amount)}</td></tr>)}
         <tr><td><b>Total</b></td><td className="num"><b>{inr(q.amount)}</b></td></tr>
       </tbody></table></div>
-      <div className="small muted" style={{ marginTop: 6 }}>{q.note} If the sponsor cancels after work is submitted, {q.kill_fee_pct}% is paid to the team as a kill fee. Silence for {q.acceptance_window_hours} h after submission counts as acceptance.</div>
+      <div className="small muted" style={{ marginTop: 6 }}>Students receive {q.student_share_pct}% of this sprint; the platform never lets that fall below {q.student_minimum_pct}%. {q.note} If the sponsor cancels after work is submitted, {q.kill_fee_pct}% is paid to the team as a kill fee. Silence for {q.acceptance_window_hours} h after submission counts as acceptance.</div>
     </details>
   )
 }
