@@ -1,9 +1,19 @@
 """Integrity checks: similarity (TF-IDF + cosine), trap records for leak tracing,
 and prompt-injection detection. Pure Python, no extra installs."""
 import hashlib
+import hmac
 import math
 import re
 from collections import Counter
+
+from auth import SECRET as _AUTH_SECRET
+
+
+def _auth_secret():
+    return _AUTH_SECRET
+
+# Derived from the server's secret (see auth.py), never stored with the data it protects.
+MARK_KEY = hmac.new(_auth_secret().encode(), b"researchvault-leak-marks-v1", hashlib.sha256).digest()
 
 SIMILARITY_LIMIT = 0.40  # above this, a human expert must review
 
@@ -74,8 +84,14 @@ BASE_ROWS = [
 ]
 
 
+def _mark(text: str) -> str:
+    """Keyed fingerprint for watermarks and trap rows. Keyed with a server secret so that nobody can compute
+    another member's marks from their user id and plant them in a "leaked" file to frame them."""
+    return hmac.new(MARK_KEY, text.encode(), hashlib.sha256).hexdigest().upper()
+
+
 def trap_ids(project_id: int, user_id: int):
-    h = hashlib.sha256(f"trap:{project_id}:{user_id}".encode()).hexdigest().upper()
+    h = _mark(f"trap:{project_id}:{user_id}")
     return [f"IMG-T{h[:5]}", f"IMG-T{h[5:10]}"]
 
 
@@ -122,7 +138,7 @@ ZW0, ZW1, ZWM = "​", "‌", "⁠"   # zero-width space / non-joiner / word joi
 
 def copy_id(kind: str, project_id: int, user_id: int, alias: str) -> str:
     tag = (alias or "X").replace("Student ", "").replace("Expert ", "").replace(" ", "")[:3].upper() or "X"
-    return f"COPY-{tag}-{hashlib.sha256(f'{kind}:{project_id}:{user_id}'.encode()).hexdigest()[:4].upper()}"
+    return f"COPY-{tag}-{_mark(f'{kind}:{project_id}:{user_id}')[:4]}"
 
 
 def zw_encode(s: str) -> str:
@@ -159,7 +175,7 @@ def watermarked_dataset(project_id: int, user_id: int, cid: str, alias: str, iss
     rows.insert(4, (t1, "left", 1))
     rows.insert(9, (t2, "right", 3))
     mark = zw_encode(cid)
-    head = [f"# RESEARCHVAULT AI · CONFIDENTIAL DATASET COPY",
+    head = ["# RESEARCHVAULT AI · CONFIDENTIAL DATASET COPY",
             f"# Project RV-{project_id:03d} · Viewer {alias} · Copy ID {cid} · Issued {issued}",
             "# Every copy is fingerprinted and every download is logged. Do not share."]
     body = ["image_id,eye,dr_grade"] + [f"{a},{b + (mark if i % 5 == 2 else '')},{c}" for i, (a, b, c) in enumerate(rows)]

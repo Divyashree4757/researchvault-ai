@@ -69,7 +69,7 @@ export default function Login() {
 
       <section className="auth-side">
         <div className="auth-card">
-          <div className="seg" role="tablist">
+          <div className="seg" role="group" aria-label="Log in or create an account">
             <button aria-pressed={mode === 'login'} onClick={() => { setMode('login'); setErr('') }}>Log in</button>
             <button aria-pressed={mode === 'signup'} onClick={() => { setMode('signup'); setErr('') }}>Create account</button>
           </div>

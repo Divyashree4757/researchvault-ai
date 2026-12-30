@@ -21,7 +21,7 @@ export default function Proof({ p, me }) {
       <div className="card row between" style={{ gap: 12 }}>
         <div><h3 style={{ margin: 0 }}>Proof behind the work</h3>
           <span className="small muted">Every answer on this tab is computed from the hash-chained ledger, not typed in by anyone.</span></div>
-        <div className="seg proof-seg" role="tablist">
+        <div className="seg proof-seg" role="group" aria-label="Proof views">
           {VIEWS.map(([k, l, Icon]) => <button key={k} aria-pressed={view === k} onClick={() => setView(k)}><Icon size={14} />{l}</button>)}
         </div>
       </div>
@@ -39,13 +39,18 @@ function Evidence({ p }) {
   const { tick, toast } = useApp()
   const [d, setD] = useState(null)
   const [shown, setShown] = useState(99)
-  const load = () => api(`/projects/${p.id}/evidence`).then(setD).catch(e => toast(e.message, true))
-  useEffect(() => { load() }, [p.id, tick]) // eslint-disable-line react-hooks/exhaustive-deps
+  const timer = useRef(null)
+  const load = () => api(`/projects/${p.id}/evidence`).then(r => { setD(r); return r }).catch(e => { toast(e.message, true); return null })
+  useEffect(() => { load() }, [p.id, tick]) // eslint-disable-line react-hooks/exhaustive-deps -- reload when the project or data changes
+  useEffect(() => () => clearInterval(timer.current), [])   // stop the animation if the tab is closed mid-way
   if (!d) return <p className="muted">Checking the ledger…</p>
-  const walk = () => {
-    load(); setShown(0)
+  const walk = async () => {
+    clearInterval(timer.current)
+    const fresh = await load()
+    if (!fresh) return
+    setShown(0)
     let i = 0
-    const t = setInterval(() => { i += 1; setShown(i); if (i >= d.total) clearInterval(t) }, 320)
+    timer.current = setInterval(() => { i += 1; setShown(i); if (i >= fresh.total) clearInterval(timer.current) }, 320)
   }
   let lastGroup = ''
   return (
@@ -346,13 +351,16 @@ function RedTeam({ p }) {
   const [r, setR] = useState(null)
   const [n, setN] = useState(0)
   const [busy, setBusy] = useState(false)
+  const timer = useRef(null)
+  useEffect(() => () => clearInterval(timer.current), [])
   const go = async () => {
+    clearInterval(timer.current)
     setBusy(true); setR(null); setN(0)
     try {
       const d = await api(`/projects/${p.id}/redteam`, { method: 'POST' })
       setR(d)
       let k = 0
-      const t = setInterval(() => { k += 1; setN(k); if (k >= d.tests.length) { clearInterval(t); setBusy(false); refresh() } }, 550)
+      timer.current = setInterval(() => { k += 1; setN(k); if (k >= d.tests.length) { clearInterval(timer.current); setBusy(false); refresh() } }, 550)
     } catch (e) { toast(e.message, true); setBusy(false) }
   }
   const finished = r && n >= r.tests.length

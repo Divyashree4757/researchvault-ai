@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 
 DB_PATH = os.environ.get("RV_DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "researchvault.db")
@@ -111,8 +112,9 @@ RESUME_COLUMNS = [("resume_name", "TEXT"), ("resume_type", "TEXT"), ("resume_dat
                   ("resume_profile", "TEXT"), ("password_hash", "TEXT"), ("verify_level", "INTEGER DEFAULT 0")]
 
 # Disputes also carry challenges to research credit (kind='credit').
-LEDGER_COLUMNS = [("sig", "TEXT")]
+LEDGER_COLUMNS = [("sig", "TEXT"), ("sig_alg", "TEXT")]
 EXTRA_COLUMNS = {
+    "credentials": [("sig", "TEXT")],  # Ed25519 signature over the credential code
     "agent_actions": [("parent_id", "INTEGER"), ("milestone_id", "INTEGER"), ("decided_by", "INTEGER"), ("decided_at", "TEXT"),
                       ("note", "TEXT"), ("ledger_seq", "INTEGER"), ("decision_seq", "INTEGER")],
     "members": [("expert_review", "TEXT"), ("expert_reason", "TEXT"), ("expert_note", "TEXT")],
@@ -130,7 +132,7 @@ def init_db():
         if col not in have:
             db.execute(f"ALTER TABLE users ADD COLUMN {col} {typ}")
     have = {r["name"] for r in db.execute("PRAGMA table_info(ledger)").fetchall()}
-    for col, typ in LEDGER_COLUMNS:  # HMAC signature per entry
+    for col, typ in LEDGER_COLUMNS:  # digital signature per entry (Ed25519) and its algorithm
         if col not in have:
             db.execute(f"ALTER TABLE ledger ADD COLUMN {col} {typ}")
     for table, cols in EXTRA_COLUMNS.items():
@@ -146,7 +148,35 @@ def init_db():
     for col, typ in DISPUTE_COLUMNS:
         if col not in have:
             db.execute(f"ALTER TABLE disputes ADD COLUMN {col} {typ}")
+    _create_indexes()
     db.commit()
+
+
+# Indexes for the hot paths, and UNIQUE constraints the logic relies on. A unique index that an old database
+# already violates is created as a plain index instead, with a warning, so the app still starts.
+INDEXES = [
+    ("ux_ledger_project_seq", "ledger(project_id, seq)", True),
+    ("ux_credentials_milestone_user", "credentials(milestone_id, user_id)", True),
+    ("ux_users_email", "users(lower(email))", True),
+    ("ix_contributions_milestone", "contributions(milestone_id, owner_id)", False),
+    ("ix_members_project_user", "members(project_id, user_id)", False),
+    ("ix_acceptances_project_user", "acceptances(project_id, user_id, version)", False),
+    ("ix_charters_project_version", "charters(project_id, version)", False),
+    ("ix_payouts_milestone", "payouts(milestone_id)", False),
+    ("ix_credits_user", "credits(user_id)", False),
+    ("ix_credits_milestone", "credits(milestone_id)", False),
+    ("ix_disputes_contribution", "disputes(contribution_id, status)", False),
+    ("ix_access_log_project", "access_log(project_id)", False),
+]
+
+
+def _create_indexes():
+    for name, target, unique in INDEXES:
+        try:
+            db.execute(f"CREATE {'UNIQUE ' if unique else ''}INDEX IF NOT EXISTS {name} ON {target}")
+        except sqlite3.IntegrityError:
+            print(f"WARNING: existing rows break the unique rule {target}; created a plain index. Check for duplicates.")
+            db.execute(f"CREATE INDEX IF NOT EXISTS {name}_nonunique ON {target}")
 
 
 def now():
@@ -168,11 +198,37 @@ def row(sql, args=()):
         return dict(r) if r else None
 
 
+_tx_depth = 0  # > 0 while a tx() block is open; only touched while LOCK is held
+
+
 def run(sql, args=()):
     with LOCK:
         cur = db.execute(sql, args)
-        db.commit()
+        if not _tx_depth:
+            db.commit()
         return cur.lastrowid
+
+
+@contextmanager
+def tx():
+    """All-or-nothing block for multi-step operations (payouts + escrow + ledger + credentials).
+
+    Holds the global lock for the whole block, so a second request for the same action waits and then sees the
+    finished state (no double payouts on double clicks), and rolls every write back if anything fails half-way.
+    Nested tx() blocks join the outer one."""
+    global _tx_depth
+    with LOCK:
+        _tx_depth += 1
+        try:
+            yield
+        except BaseException:
+            _tx_depth -= 1
+            if not _tx_depth:
+                db.rollback()
+            raise
+        _tx_depth -= 1
+        if not _tx_depth:
+            db.commit()
 
 
 def J(text, default=None):

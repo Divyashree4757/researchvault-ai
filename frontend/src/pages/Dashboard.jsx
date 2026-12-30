@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { ArrowRight, Plus, FileText, Upload, CheckCircle2, Sparkles, IdCard, Scale, Wallet, FolderKanban, ShieldCheck, GraduationCap } from 'lucide-react'
 import { api, inr, isPaid } from '../api.js'
-import { useApp, Btn, Pill, AiLabel, Alert } from '../ui.jsx'
+import { useApp, Btn, Pill, AiLabel } from '../ui.jsx'
 import { go } from '../App.jsx'
 import { MODEL } from './Projects.jsx'
 import { CreditCard, ImpactCard, CreditNotice } from './Credits.jsx'
@@ -117,7 +117,7 @@ function MemberProjects({ projects, label }) {
           <thead><tr><th>Project</th><th>You appear as</th><th>Status</th><th>Current stage</th><th className="num">Your work</th><th className="num">Earned</th></tr></thead>
           <tbody>{projects.map(p => (
             <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => go(`projects/${p.id}/overview`)}>
-              <td><b>{p.title.slice(0, 60)}{p.title.length > 60 ? '…' : ''}</b><div><Pill tone={MODEL[p.model][1]}>{MODEL[p.model][0]}</Pill></div></td>
+              <td><a className="rowlink" href={`#/projects/${p.id}/overview`} onClick={e => e.stopPropagation()}><b>{p.title.slice(0, 60)}{p.title.length > 60 ? '…' : ''}</b></a><div><Pill tone={MODEL[p.model][1]}>{MODEL[p.model][0]}</Pill></div></td>
               <td>{p.alias}</td>
               <td><Pill tone={MEMBER[p.status]?.[1]}>{MEMBER[p.status]?.[0] || p.status}</Pill></td>
               <td className="small">{p.stage}</td>
@@ -152,7 +152,7 @@ function SponsorDash({ d, user }) {
             <thead><tr><th>Project</th><th className="num">Applicants</th><th className="num">Team</th><th className="num">Sprints done</th><th className="num">In escrow</th><th className="num">Released</th><th>Next step</th></tr></thead>
             <tbody>{d.projects.map(p => (
               <tr key={p.id} style={{ cursor: 'pointer' }} onClick={() => go(`projects/${p.id}/overview`)}>
-                <td><b>{p.title.slice(0, 56)}{p.title.length > 56 ? '…' : ''}</b><div><Pill tone={MODEL[p.model][1]}>{MODEL[p.model][0]}</Pill></div></td>
+                <td><a className="rowlink" href={`#/projects/${p.id}/overview`} onClick={e => e.stopPropagation()}><b>{p.title.slice(0, 56)}{p.title.length > 56 ? '…' : ''}</b></a><div><Pill tone={MODEL[p.model][1]}>{MODEL[p.model][0]}</Pill></div></td>
                 <td className="num">{p.applicants}</td><td className="num">{p.team}</td><td className="num">{p.sprints}</td>
                 <td className="num">{inr(p.locked)}</td><td className="num">{inr(p.paid)}</td>
                 <td className="small">{p.next}</td>

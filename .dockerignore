@@ -6,3 +6,5 @@ frontend/dist
 backend/.env
 backend/.ledger_key
 backend/researchvault.db
+backend/.ledger_signing_key
+backend/.app_secret

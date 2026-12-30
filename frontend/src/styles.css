@@ -432,3 +432,9 @@ a.pill { text-decoration: none; }
 .collusion.cleared { border-color: var(--line); background: var(--sunk); }
 .collusion.escalated { border-color: #E7B5AF; background: var(--bad-soft); }
 .collusion .risk { font-size: 13px; } .collusion .risk b { font-family: var(--display); font-size: 22px; }
+
+/* Accessibility helpers (ECC react review) */
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+.file-btn:focus-within { outline: 2px solid var(--gold-bright); outline-offset: 2px; }
+a.rowlink { color: inherit; text-decoration: none; }
+a.rowlink:hover, a.rowlink:focus-visible { text-decoration: underline; }

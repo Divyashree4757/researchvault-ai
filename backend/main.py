@@ -4,11 +4,14 @@ Every route goes through the same access checks (the "access gate"):
 who you are, whether you are on the project, and whether you accepted the current charter.
 Every change writes a ledger entry. Run:  uvicorn main:app --reload --port 8000
 """
+import functools
 import hashlib
 import json
 import math
 import os
 import re
+import threading
+import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 
@@ -25,10 +28,17 @@ def _load_env():
 
 _load_env()
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Response  # noqa: E402
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response  # noqa: E402
 import pdfgen  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
-from pydantic import BaseModel  # noqa: E402
+from pydantic import BaseModel, Field  # noqa: E402
+from typing_extensions import Annotated  # noqa: E402
+
+# Bounded inputs (ECC review): money in whole rupees up to ₹1 lakh crore, percentages, scores and windows in range.
+Rupees = Annotated[int, Field(ge=0, le=10 ** 12)]
+Percent = Annotated[float, Field(ge=0, le=100)]
+Score = Annotated[float, Field(ge=0, le=10)]
+WindowHours = Annotated[int, Field(ge=1, le=720)]
 
 import ai  # noqa: E402
 import integrity  # noqa: E402
@@ -38,22 +48,51 @@ import resume_parser  # noqa: E402
 import seed  # noqa: E402
 import credits  # noqa: E402
 from auth import DEMO_PASSWORD, check_password, hash_password, make_token, read_token  # noqa: E402
+import database  # noqa: E402
 from database import J, dumps, init_db, now, row, rows, run  # noqa: E402
 from seed import PAID_MODELS, MODEL_NAMES, SENSITIVITY  # noqa: E402
 
-DEMO_MODE = os.environ.get("DEMO_MODE", "1") == "1"
+# Demo mode (presenter shortcuts: log in as any demo user, demo buttons) is OFF unless DEMO_MODE=1 is set.
+DEMO_MODE = os.environ.get("DEMO_MODE", "0") == "1"
 
 app = FastAPI(title="ResearchVault AI API", version="1.0",
               description="Trusted research collaboration: access gate, hash-chain ledger, escrow and Fair Swap.")
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    """Basic browser hardening on every response: no MIME sniffing, no framing by other sites, no referrer leaks."""
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+def secure_demo_accounts():
+    """Outside demo mode no account may keep the published demo password (or have none): each one gets a random
+    password instead, so a deployment that forgot DEMO_MODE=1 cannot be logged into with demo1234.
+    In demo mode the built-in demo accounts always have the demo password again (also after a start without demo
+    mode rotated them), and accounts from older databases that have no password get it too."""
+    import secrets as _secrets
+    demo_emails = {e[1].lower() for e in seed.USERS}
+    for u in rows("SELECT id, email, password_hash FROM users"):
+        if DEMO_MODE:
+            is_demo = (u["email"] or "").lower() in demo_emails
+            if not u["password_hash"] or (is_demo and not check_password(DEMO_PASSWORD, u["password_hash"])):
+                run("UPDATE users SET password_hash=? WHERE id=?", (hash_password(DEMO_PASSWORD), u["id"]))
+        elif not u["password_hash"] or check_password(DEMO_PASSWORD, u["password_hash"]):
+            run("UPDATE users SET password_hash=? WHERE id=?", (hash_password(_secrets.token_urlsafe(24)), u["id"]))
+
+
 init_db()
 if not row("SELECT id FROM users LIMIT 1"):
     seed.seed()
-ledger.sign_unsigned()
+ledger.upgrade_signatures()
 run("UPDATE users SET verify_level=2 WHERE verified=1 AND (verify_level IS NULL OR verify_level=0)")  # older databases
-for _u in rows("SELECT id FROM users WHERE password_hash IS NULL"):  # older databases: give demo users the demo password
-    run("UPDATE users SET password_hash=? WHERE id=?", (hash_password(DEMO_PASSWORD), _u["id"]))
+secure_demo_accounts()
+print("ResearchVault: DEMO MODE ON - presenter shortcuts are enabled; use synthetic data only." if DEMO_MODE else
+      "ResearchVault: demo mode off - password login only.")
 
 
 # ======================================================================
@@ -155,6 +194,15 @@ def gate(p, u, need="view"):
     if need == "team":
         return u and on_team(p["id"], u["id"]) and has_accepted(p["id"], u["id"])
     return True
+
+
+def atomic(fn):
+    """Run an endpoint as one all-or-nothing transaction under the global lock (see database.tx)."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with database.tx():
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 def require(cond, msg, code=403):
@@ -268,24 +316,50 @@ def login(body: LoginIn):
     return {"token": make_token(u["id"]), "user": public_user(u)}
 
 
+# Simple in-memory brake on password guessing: 5 failed attempts for one email from one address in 5 minutes
+# makes that pair wait. Production would use a shared store (Redis) and an account-level alert.
+LOGIN_FAILURES = {}
+LOGIN_LIMIT, LOGIN_WINDOW = 5, 300
+_login_lock = threading.Lock()
+
+
+def _recent_failures(key):
+    cutoff = time.time() - LOGIN_WINDOW
+    with _login_lock:
+        LOGIN_FAILURES[key] = [t for t in LOGIN_FAILURES.get(key, []) if t > cutoff]
+        return LOGIN_FAILURES[key]
+
+
 @app.post("/api/login/password")
-def login_password(body: PasswordLoginIn):
-    u = row("SELECT id, password_hash FROM users WHERE lower(email)=lower(?)", (body.email.strip(),))
+def login_password(body: PasswordLoginIn, request: Request):
+    email = body.email.strip().lower()
+    key = (request.client.host if request.client else "?", email)
+    recent = _recent_failures(key)
+    if len(recent) >= LOGIN_LIMIT:
+        wait = int(LOGIN_WINDOW - (time.time() - recent[0])) + 1
+        raise HTTPException(429, f"Too many wrong passwords. Try again in {max(1, wait // 60)} minute(s).",
+                            headers={"Retry-After": str(wait)})
+    u = row("SELECT id, password_hash FROM users WHERE lower(email)=?", (email,))
     if not u or not u["password_hash"] or not check_password(body.password, u["password_hash"]):
+        with _login_lock:
+            LOGIN_FAILURES.setdefault(key, []).append(time.time())
         fail(401, "That email and password do not match. Check both and try again.")
+    with _login_lock:
+        LOGIN_FAILURES.pop(key, None)
     return {"token": make_token(u["id"]), "user": public_user(user_by_id(u["id"]))}
 
 
 @app.post("/api/signup")
 def signup(body: SignupIn):
     require(body.role in ("student", "expert", "sponsor"), "Role must be student, expert or sponsor.", 400)
-    require(body.name.strip() and body.email.strip(), "Name and email are required.", 400)
+    email = body.email.strip().lower()
+    require(body.name.strip() and email, "Name and email are required.", 400)
     require(len(body.password) >= 8, "Choose a password with at least 8 characters.", 400)
-    require(not row("SELECT id FROM users WHERE lower(email)=lower(?)", (body.email,)),
+    require(not row("SELECT id FROM users WHERE lower(email)=?", (email,)),
             "An account with this email already exists. One verified identity per person.", 409)
     coi = clean_coi(body.coi)
     uid = run("INSERT INTO users (name,email,role,org,skills,verified,is_minor,password_hash,coi,verify_level,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-              (body.name.strip(), body.email.strip(), body.role, body.org, dumps([s.lower() for s in body.skills]),
+              (body.name.strip(), email, body.role, body.org, dumps([s.lower() for s in body.skills]),
                0, int(body.is_minor), hash_password(body.password), dumps(coi), 0, now()))
     log(0, "SIGNUP", uid, f"{{u:{uid}}} signed up as {body.role}; waiting for admin verification", public=True, user_id=uid)
     if coi:
@@ -360,7 +434,7 @@ class ProjectIn(BaseModel):
     summary: str
     brief: str
     model: str = "funded"
-    budget: int = 0
+    budget: Rupees = 0
     targets: List[str] = []
     skills: List[str] = []
     duration: str = ""
@@ -477,6 +551,7 @@ def project_detail(pid: int, u=Depends(optional_user)):
 
 
 @app.post("/api/projects/{pid}/apply")
+@atomic
 def apply(pid: int, u=Depends(current_user)):
     p = get_project(pid)
     require(u["role"] in ("student", "expert"), "Only students and experts can apply.")
@@ -510,11 +585,14 @@ def run_scope(pid: int, u=Depends(current_user)):
 
 
 @app.post("/api/projects/{pid}/scope/{aid}/approve")
+@atomic
 def approve_scope(pid: int, aid: int, u=Depends(current_user)):
     p = get_project(pid)
     require(u["id"] == p["sponsor_id"], "Only this project's sponsor can approve the scope.")
     a = row("SELECT * FROM agent_actions WHERE id=? AND project_id=? AND kind='scope'", (aid, pid))
     require(a and a["status"] == "pending", "This proposal is not waiting for approval.", 409)
+    require(not rows("SELECT id FROM milestones WHERE project_id=? AND status!='planned'", (pid,)),
+            "Work has already started, so the sprint plan can no longer be replaced. Change the charter instead.", 409)
     prop = J(a["output"], {})
     budget = charter(pid)["terms"].get("budget", 0)
     run("DELETE FROM milestones WHERE project_id=? AND status='planned'", (pid,))
@@ -592,6 +670,7 @@ class TeamIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/team")
+@atomic
 def confirm_team(pid: int, body: TeamIn, u=Depends(current_user)):
     p = get_project(pid)
     require(u["id"] == p["sponsor_id"], "Only the sponsor can confirm the team.")
@@ -635,6 +714,7 @@ class SponsorRecheckIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/members/{uid}/sponsor-recheck")
+@atomic
 def sponsor_recheck(pid: int, uid: int, body: SponsorRecheckIn, u=Depends(current_user)):
     """The expert sent a proposed member back: the sponsor either asks the expert again or drops the candidate."""
     p = get_project(pid)
@@ -660,9 +740,10 @@ class ExpertReviewIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/members/{uid}/expert-review")
+@atomic
 def expert_review_member(pid: int, uid: int, body: ExpertReviewIn, u=Depends(current_user)):
     """Second approval layer: the expert lead approves, questions or rejects each proposed student, blind (alias, skills, match only)."""
-    p = get_project(pid)
+    get_project(pid)  # 404 if the project does not exist
     me_m = membership(pid, u["id"])
     require(me_m and me_m["kind"] == "expert" and me_m["status"] == "selected", "Only the project's expert lead reviews proposed team members.")
     m = membership(pid, uid)
@@ -712,6 +793,7 @@ def do_accept(pid, uid):
 
 
 @app.post("/api/projects/{pid}/charter/accept")
+@atomic
 def accept_charter(pid: int, body: AcceptIn, u=Depends(current_user)):
     get_project(pid)
     require(on_team(pid, u["id"]), "Only selected team members can accept the charter.")
@@ -723,11 +805,11 @@ def accept_charter(pid: int, body: AcceptIn, u=Depends(current_user)):
 
 class CharterChangeIn(BaseModel):
     engagement: Optional[str] = None
-    budget: Optional[int] = None
+    budget: Optional[Rupees] = None
     sensitivity: Optional[str] = None
     institution: Optional[str] = None
     targets: Optional[List[str]] = None
-    acceptance_window_hours: Optional[int] = None
+    acceptance_window_hours: Optional[WindowHours] = None
 
 
 def describe_change(old, new):
@@ -746,6 +828,7 @@ def describe_change(old, new):
 
 
 @app.post("/api/projects/{pid}/charter")
+@atomic
 def change_charter(pid: int, body: CharterChangeIn, u=Depends(current_user)):
     p = get_project(pid)
     require(u["id"] == p["sponsor_id"], "Only the sponsor can propose charter changes.")
@@ -812,6 +895,7 @@ def apply_rebudget(pid, plan, actor):
 
 
 @app.post("/api/projects/{pid}/charter/exit")
+@atomic
 def exit_project(pid: int, u=Depends(current_user)):
     get_project(pid)
     require(on_team(pid, u["id"]), "Only team members can exit.")
@@ -828,6 +912,7 @@ def exit_project(pid: int, u=Depends(current_user)):
 # Sprints: escrow, submit, review, decision, dispute, Fair Swap
 # ======================================================================
 @app.post("/api/milestones/{mid}/start")
+@atomic
 def start_sprint(mid: int, u=Depends(current_user)):
     m = get_milestone(mid)
     p = get_project(m["project_id"])
@@ -881,6 +966,7 @@ class KindIn(BaseModel):
 
 
 @app.post("/api/milestones/{mid}/exploration")
+@atomic
 def set_exploration(mid: int, body: KindIn, u=Depends(current_user)):
     """An exploration sprint rewards documented effort: a well-documented negative result is accepted and paid."""
     m = get_milestone(mid)
@@ -896,6 +982,7 @@ def set_exploration(mid: int, body: KindIn, u=Depends(current_user)):
 
 
 @app.post("/api/milestones/{mid}/submit")
+@atomic
 def submit_sprint(mid: int, body: SubmitIn, u=Depends(current_user)):
     m = get_milestone(mid)
     p = get_project(m["project_id"])
@@ -932,11 +1019,12 @@ def submit_sprint(mid: int, body: SubmitIn, u=Depends(current_user)):
 
 
 class ReviewIn(BaseModel):
-    weights: Dict[int, float]
-    scores: Dict[int, float] = {}
+    weights: Dict[int, Percent]
+    scores: Dict[int, Score] = {}
 
 
 @app.post("/api/milestones/{mid}/review")
+@atomic
 def review_sprint(mid: int, body: ReviewIn, u=Depends(current_user)):
     m = get_milestone(mid)
     p = get_project(m["project_id"])
@@ -946,6 +1034,7 @@ def review_sprint(mid: int, body: ReviewIn, u=Depends(current_user)):
     require(m["status"] == "submitted", "Nothing is waiting for review.", 409)
     students = [t["user_id"] for t in sprint_students(p["id"], mid)]
     require(set(body.weights) <= set(students), "Weights can only be given to this sprint's students.", 400)
+    require(set(body.scores) <= set(students), "Scores can only be given to this sprint's students.", 400)
     total = sum(body.weights.values())
     require(abs(total - 100) <= 1, f"Weights must add up to 100% (now {round(total)}%).", 400)
     run("UPDATE milestones SET weights=?, scores=? WHERE id=?",
@@ -1027,6 +1116,7 @@ def fair_swap(m, actor_id, mode="accepted", pct=100, note=""):
              "Mentor" if x["kind"] == "expert" else "Researcher",
              contribution, ai_share, expert_name if x["kind"] == "student" else user_by_id(p["sponsor_id"])["name"],
              seq, cred_hash, now()))
+        run("UPDATE credentials SET sig=? WHERE cred_hash=?", (ledger.sign(cred_hash), cred_hash))
     log(pid, "CREDENTIAL_ISSUED", "system", f"QR-verified certificates and Passport entries issued for {m['title']}",
         public=True, milestone=m["id"])
     if not rows("SELECT id FROM milestones WHERE project_id=? AND status!='accepted'", (pid,)):
@@ -1036,6 +1126,7 @@ def fair_swap(m, actor_id, mode="accepted", pct=100, note=""):
 
 
 @app.post("/api/milestones/{mid}/decision")
+@atomic
 def decide(mid: int, body: DecisionIn, u=Depends(current_user)):
     m = get_milestone(mid)
     p = get_project(m["project_id"])
@@ -1068,6 +1159,7 @@ class AutoAcceptIn(BaseModel):
 
 
 @app.post("/api/milestones/{mid}/auto-accept")
+@atomic
 def auto_accept(mid: int, body: AutoAcceptIn = AutoAcceptIn(), u=Depends(current_user)):
     """The sponsor stayed silent for the charter's acceptance window, so the sprint is accepted.
     The window is checked on the server. Only an admin in demo mode may fast-forward it."""
@@ -1086,6 +1178,7 @@ def auto_accept(mid: int, body: AutoAcceptIn = AutoAcceptIn(), u=Depends(current
 
 
 @app.post("/api/milestones/{mid}/revise")
+@atomic
 def revise(mid: int, u=Depends(current_user)):
     m = get_milestone(mid)
     p = get_project(m["project_id"])
@@ -1103,6 +1196,7 @@ class DisputeIn(BaseModel):
 
 
 @app.post("/api/milestones/{mid}/dispute")
+@atomic
 def dispute(mid: int, body: DisputeIn, u=Depends(current_user)):
     m = get_milestone(mid)
     p = get_project(m["project_id"])
@@ -1122,6 +1216,7 @@ class DecideIn(BaseModel):
 
 
 @app.post("/api/disputes/{did}/decide")
+@atomic
 def decide_dispute(did: int, body: DecideIn, u=Depends(current_user)):
     admin_only(u)
     d = row("SELECT * FROM disputes WHERE id=?", (did,))
@@ -1286,6 +1381,7 @@ def add_contribution(p, m, owner_id, title, content, human_pct, agent_action_id=
 
 
 @app.post("/api/agent/{aid}/approve")
+@atomic
 def approve_agent(aid: int, body: ApproveIn, u=Depends(current_user)):
     a = row("SELECT * FROM agent_actions WHERE id=?", (aid,))
     require(a and a["status"] == "pending", "This suggestion is not waiting for approval.", 409)
@@ -1301,6 +1397,7 @@ def approve_agent(aid: int, body: ApproveIn, u=Depends(current_user)):
 
 
 @app.post("/api/agent/{aid}/discard")
+@atomic
 def discard_agent(aid: int, u=Depends(current_user)):
     a = row("SELECT * FROM agent_actions WHERE id=?", (aid,))
     require(a and a["owner_id"] == u["id"] and a["status"] == "pending", "Nothing to discard.", 409)
@@ -1319,6 +1416,7 @@ class ContributionIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/contributions")
+@atomic
 def new_contribution(pid: int, body: ContributionIn, u=Depends(current_user)):
     p = get_project(pid)
     require(gate(p, u, "team"), "Only team members who accepted the charter can contribute.")
@@ -1373,9 +1471,11 @@ class ReviseIn(BaseModel):
 
 
 @app.post("/api/contributions/{cid}/revise")
+@atomic
 def revise_contribution(cid: int, body: ReviseIn, u=Depends(current_user)):
     c = row("SELECT * FROM contributions WHERE id=?", (cid,))
     require(c and c["owner_id"] == u["id"], "Only the author can revise this.")
+    require(gate(get_project(c["project_id"]), u, "team"), "You are no longer on this project's team.")
     m = get_milestone(c["milestone_id"])
     require(m["status"] == "in_progress", "This sprint is closed.", 409)
     sim, src = integrity.similarity(body.content, peer_texts(u["id"], cid))
@@ -1390,6 +1490,7 @@ def revise_contribution(cid: int, body: ReviseIn, u=Depends(current_user)):
 
 
 @app.post("/api/contributions/{cid}/clear")
+@atomic
 def clear_flag(cid: int, u=Depends(current_user)):
     c = row("SELECT * FROM contributions WHERE id=?", (cid,))
     require(c and c["sim_status"] == "flagged", "Nothing to clear.", 409)
@@ -1401,6 +1502,7 @@ def clear_flag(cid: int, u=Depends(current_user)):
 
 
 @app.get("/api/projects/{pid}/dataset")
+@atomic
 def dataset(pid: int, u=Depends(current_user)):
     p = get_project(pid)
     ok = gate(p, u, "team")
@@ -1439,6 +1541,7 @@ def issue_dataset(p, u):
 
 
 @app.get("/api/projects/{pid}/dataset.csv")
+@atomic
 def dataset_file(pid: int, u=Depends(current_user)):
     p = get_project(pid)
     ok = gate(p, u, "team")
@@ -1490,8 +1593,8 @@ def access_log(pid: int, u=Depends(current_user)):
 
 
 class LeakIn(BaseModel):
-    text: str = ""
-    file_b64: str = ""
+    text: str = Field("", max_length=2_000_000)
+    file_b64: str = Field("", max_length=8_000_000)   # about 6 MB of file
     file_name: str = ""
 
 
@@ -1504,14 +1607,19 @@ def leak_check(pid: int, body: LeakIn, u=Depends(current_user)):
     text = body.text or ""
     if body.file_b64:
         import base64 as _b64
-        raw = _b64.b64decode(body.file_b64.split(",")[-1])
-        if raw[:4] == b"%PDF":
-            import io as _io
-            from pypdf import PdfReader
-            rd = PdfReader(_io.BytesIO(raw))
-            text += "\n".join((pg.extract_text() or "") for pg in rd.pages) + "\n" + str((rd.metadata or {}).get("/Subject", ""))
-        else:
-            text += raw.decode("utf-8", "ignore")
+        import binascii
+        import io as _io
+        from pypdf import PdfReader
+        from pypdf.errors import PdfReadError
+        try:
+            raw = _b64.b64decode(body.file_b64.split(",")[-1], validate=True)
+            if raw[:4] == b"%PDF":
+                rd = PdfReader(_io.BytesIO(raw))
+                text += "\n".join((pg.extract_text() or "") for pg in rd.pages) + "\n" + str((rd.metadata or {}).get("/Subject", ""))
+            else:
+                text += raw.decode("utf-8", "ignore")
+        except (binascii.Error, ValueError, PdfReadError):
+            fail(400, "That file could not be read. Attach the leaked CSV, text or PDF file as it was found.")
     require(text.strip(), "Paste the leaked text or attach the leaked file.", 400)
     return trace_text(p, text, u)
 
@@ -1556,13 +1664,32 @@ def project_ledger(pid: int, u=Depends(optional_user)):
                     "on_behalf_of": name_for(int(e["obo"]), u, p if pid else None) if visible and e["obo"].isdigit() else None,
                     "text": render(e["data"].get("text"), u, p if pid else None) if visible else None,
                     "amount": e["data"].get("amount") if visible else None,
+                    "sig": e.get("sig"), "sig_alg": e.get("sig_alg"),
                     "sealed": not visible})
-    return {"entries": out, "verify": ledger.verify(pid)}
+    return {"entries": out, "verify": ledger.verify(pid), "public_key": ledger.public_key()}
 
 
 @app.get("/api/projects/{pid}/ledger/verify")
 def verify_ledger(pid: int):
     return ledger.verify(pid)
+
+
+@app.get("/api/ledger/public-key")
+def ledger_public_key():
+    """The Ed25519 public key that checks every ledger entry and credential. Safe to publish."""
+    return ledger.public_key()
+
+
+@app.get("/api/projects/{pid}/ledger/export")
+def export_ledger(pid: int, u=Depends(current_user)):
+    """The raw signed chain, for checking outside this server with tools/verify_ledger.py.
+    It holds every entry's full payload, so only the project's team, sponsor and admin can export it."""
+    p = get_project(pid)
+    require(gate(p, u, "private"), "Only the project's team can export its ledger.")
+    cols = ("project_id", "seq", "type", "actor", "obo", "payload", "ts", "prev_hash", "hash", "sig", "sig_alg")
+    return {"format": "researchvault-ledger-v1", "project_id": pid, "exported_at": now(),
+            "public_key": ledger.public_key(),
+            "entries": [{k: e.get(k) for k in cols} for e in ledger.entries(pid)]}
 
 
 # ======================================================================
@@ -1603,14 +1730,25 @@ def credential_status(c):
     if c["ledger_seq"]:
         expected = hashlib.sha256(f"{pid}|{c['milestone_id']}|{c['user_id']}|{c['contribution']}|{ledger.entry_hash(pid, c['ledger_seq'])}".encode()).hexdigest()
         ok = ok and expected == c["cred_hash"]
-    return {"verified": ok, "message": "Verified against the ledger." if ok else
-            (v.get("message") or "This credential does not match the ledger.")}
+    # Ed25519 signature over the credential code: anyone with the public key can check it, even offline.
+    if not c.get("sig"):  # issued before signatures existed: sign once, only if it still matches the ledger
+        if ok:
+            c["sig"] = ledger.sign(c["cred_hash"])
+            run("UPDATE credentials SET sig=? WHERE cred_hash=?", (c["sig"], c["cred_hash"]))
+    sig_ok = bool(c.get("sig")) and ledger.check(c["cred_hash"], c["sig"])
+    ok = ok and sig_ok
+    return {"verified": ok, "signature_valid": sig_ok, "signature": c.get("sig"),
+            "algorithm": "Ed25519", "public_key": ledger.PUBLIC_HEX, "fingerprint": ledger.FINGERPRINT,
+            "message": "Verified against the ledger, and the Ed25519 signature is valid." if ok else
+            ("The credential's digital signature is not valid." if not sig_ok and v["ok"] else
+             (v.get("message") or "This credential does not match the ledger."))}
 
 
 @app.get("/api/passport/{uid}")
 def passport(uid: int):
     u = user_by_id(uid)
-    require(u, "No such person.", 404)
+    # Public page: only students and experts have a passport, so it cannot be used to list sponsors and admins.
+    require(u and u["role"] in ("student", "expert"), "No such person.", 404)
     creds = rows("SELECT * FROM credentials WHERE user_id=? ORDER BY id DESC", (uid,))
     for c in creds:
         c.update(credential_status(c))
@@ -1666,6 +1804,7 @@ def demo_reset(u=Depends(current_user)):
 
 
 @app.post("/api/demo/accept-all/{pid}")
+@atomic
 def demo_accept_all(pid: int, u=Depends(current_user)):
     """Shortcut so the presenter does not have to log in as each member. Each acceptance is still recorded as that member."""
     demo_only()
@@ -1691,6 +1830,7 @@ SAMPLE_WORK = [
 
 
 @app.post("/api/demo/sample-work/{pid}")
+@atomic
 def demo_sample_work(pid: int, u=Depends(current_user)):
     """Adds work from two teammates (as them) so one presenter can show the full flow. The second one is copied text."""
     demo_only()
@@ -1731,6 +1871,7 @@ class TamperIn(BaseModel):
 
 
 @app.post("/api/demo/tamper")
+@atomic
 def demo_tamper(body: TamperIn, u=Depends(current_user)):
     """Simulates an attacker editing the database directly (no API route can do this)."""
     demo_only()
@@ -1756,7 +1897,7 @@ def demo_tamper(body: TamperIn, u=Depends(current_user)):
         data["text"] = (data.get("text") or "") + " [edited]"
     run("UPDATE ledger SET payload=? WHERE id=?", (_json.dumps(data, ensure_ascii=False, sort_keys=True), target["id"]))
     if body.mode == "rehash":
-        # The attacker recomputes every hash so the chain links again, but cannot recompute the signatures.
+        # The attacker recomputes every hash so the chain links again, but cannot make Ed25519 signatures without the private key.
         prev = row("SELECT hash FROM ledger WHERE project_id=? AND seq=?", (pid, target["seq"] - 1))
         prev = prev["hash"] if prev else ledger.GENESIS
         for r in rows("SELECT * FROM ledger WHERE project_id=? AND seq>=? ORDER BY seq", (pid, target["seq"])):
@@ -1768,6 +1909,7 @@ def demo_tamper(body: TamperIn, u=Depends(current_user)):
 
 
 @app.post("/api/demo/restore")
+@atomic
 def demo_restore(body: TamperIn, u=Depends(current_user)):
     """Restores the tampered rows from the trusted backup, then records that it happened as a NEW ledger entry."""
     demo_only()
@@ -1797,6 +1939,7 @@ class CorrectionIn(BaseModel):
 
 
 @app.post("/api/projects/{pid}/ledger/correction")
+@atomic
 def ledger_correction(pid: int, body: CorrectionIn, u=Depends(current_user)):
     """Corrections are new signed entries that point at the entry they correct. Old entries are never edited."""
     admin_only(u)
@@ -1864,9 +2007,9 @@ def update_profile(body: ProfileIn, u=Depends(current_user)):
 
 
 class ResumeIn(BaseModel):
-    name: str
-    type: str
-    data: str  # base64
+    name: str = Field(max_length=200)
+    type: str = Field(max_length=120)
+    data: str = Field(max_length=3_000_000)  # base64 of a file up to about 2 MB
 
 
 @app.get("/api/me/resume")
@@ -2276,8 +2419,8 @@ def red_team(pid: int, u=Depends(current_user)):
 
 class SimulateIn(BaseModel):
     milestone_id: int
-    amount: int
-    weights: Dict[int, float]
+    amount: Rupees
+    weights: Dict[int, Percent]
 
 
 @app.post("/api/projects/{pid}/simulate")
@@ -2286,6 +2429,7 @@ def simulate(pid: int, body: SimulateIn, u=Depends(current_user)):
     p = get_project(pid)
     require(gate(p, u, "private"), "Simulations are private to the project.")
     m = get_milestone(body.milestone_id)
+    require(m["project_id"] == pid, "That sprint is not part of this project.", 400)
     terms = charter(pid)["terms"]
     t = team(pid)
     experts = [x["user_id"] for x in t if x["kind"] == "expert"]
@@ -2516,6 +2660,7 @@ class ChallengeIn(BaseModel):
 
 
 @app.post("/api/contributions/{cid}/challenge")
+@atomic
 def challenge_credit(cid: int, body: ChallengeIn, u=Depends(current_user)):
     """Dispute an already-accepted contribution. Its credit is frozen, never silently deleted."""
     c = row("SELECT * FROM contributions WHERE id=?", (cid,))
@@ -2549,6 +2694,7 @@ class CreditDecisionIn(BaseModel):
 
 
 @app.post("/api/disputes/{did}/credit-decision")
+@atomic
 def decide_credit(did: int, body: CreditDecisionIn, u=Depends(current_user)):
     admin_only(u)
     d = row("SELECT * FROM disputes WHERE id=?", (did,))
@@ -2612,11 +2758,12 @@ def clawback(pid, c, owner, actor, whole_sprint):
 
 
 class CommercialiseIn(BaseModel):
-    revenue: int
+    revenue: Rupees
     note: str = ""
 
 
 @app.post("/api/projects/{pid}/commercialise")
+@atomic
 def commercialise(pid: int, body: CommercialiseIn, u=Depends(current_user)):
     """Unpaid work later commercialised: the charter clause pays contributors 5% of first-year revenue, split by research credit."""
     p = get_project(pid)
@@ -2624,9 +2771,12 @@ def commercialise(pid: int, body: CommercialiseIn, u=Depends(current_user)):
     require(p["model"] not in PAID_MODELS, "This clause covers unpaid work. Paid projects were paid at each Fair Swap.", 400)
     require(body.revenue > 0, "Enter the first-year revenue in rupees.", 400)
     freeze_if_broken(pid)
+    require(not row("SELECT id FROM ledger WHERE project_id=? AND type='COMMERCIALISED'", (pid,)),
+            "Commercialisation was already declared for this project. The clause covers first-year revenue once; "
+            "use a ledger correction if the figure was wrong.", 409)
     shares = rows("SELECT user_id, SUM(points) pts FROM credits WHERE project_id=? AND status='verified' GROUP BY user_id", (pid,))
     require(shares, "No verified research credit on this project yet, so there is nobody to share with.", 409)
-    pool = round(body.revenue * 0.05)
+    pool = body.revenue * 5 // 100   # whole rupees, no floating-point rounding on large amounts
     total = sum(s["pts"] for s in shares)
     last = row("SELECT id FROM milestones WHERE project_id=? ORDER BY seq DESC LIMIT 1", (pid,))["id"]
     log(pid, "COMMERCIALISED", u["id"], f"Work declared commercialised with {rewards.inr(body.revenue)} first-year revenue. "
@@ -2663,7 +2813,6 @@ def public_profile(uid):
 
 def public_contributions(uid):
     """Accepted work only, grouped by project. Titles and shares, never the work itself or the confidential brief."""
-    person = user_by_id(uid)
     out = []
     pids = [r["project_id"] for r in rows("SELECT DISTINCT project_id FROM members WHERE user_id=? AND status IN ('selected','exited') ORDER BY project_id", (uid,))]
     for pid in pids:
@@ -2903,6 +3052,7 @@ class AgentDecisionIn(BaseModel):
 
 
 @app.post("/api/agents/{aid}/decide")
+@atomic
 def decide_team_agent(aid: int, body: AgentDecisionIn, u=Depends(current_user)):
     a = row("SELECT * FROM agent_actions WHERE id=?", (aid,))
     require(a and a["kind"] in ("researcher", "builder", "reviewer"), "Agent output not found.", 404)
@@ -2915,6 +3065,7 @@ def decide_team_agent(aid: int, body: AgentDecisionIn, u=Depends(current_user)):
                 "The project's expert makes the human decision on a reviewer recommendation.")
     else:
         require(a["owner_id"] == u["id"], "Only the human owner of this agent output can approve or reject it.")
+        require(gate(p, u, "team"), "You are no longer on this project's team.")
     st = "approved" if body.decision == "approve" else "rejected"
     label = AGENT_ROLES[a["kind"]][0]
     out = J(a["output"], {})
@@ -2935,6 +3086,7 @@ class AgentToWorkIn(BaseModel):
 
 
 @app.post("/api/agents/{aid}/to-contribution")
+@atomic
 def agent_to_contribution(aid: int, body: AgentToWorkIn, u=Depends(current_user)):
     """An approved agent output becomes a contribution owned by the human, with its AI share disclosed."""
     a = row("SELECT * FROM agent_actions WHERE id=?", (aid,))
@@ -2984,6 +3136,7 @@ class AiReviewIn(BaseModel):
 
 
 @app.post("/api/contributions/{cid}/ai-review")
+@atomic
 def ai_review(cid: int, body: AiReviewIn, u=Depends(current_user)):
     """The expert reviews an AI-content flag. Confirm the declaration, or correct the AI share. Never a penalty by itself."""
     c = row("SELECT * FROM contributions WHERE id=?", (cid,))
@@ -3183,6 +3336,7 @@ class CollusionDecisionIn(BaseModel):
 
 
 @app.post("/api/admin/collusion/{fid}/decide")
+@atomic
 def collusion_decide(fid: int, body: CollusionDecisionIn, u=Depends(current_user)):
     admin_only(u)
     f = row("SELECT * FROM collusion_flags WHERE id=?", (fid,))

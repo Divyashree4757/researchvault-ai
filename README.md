@@ -17,7 +17,7 @@ cd backend
 python -m venv .venv
 source .venv/bin/activate        (Windows: .venv\Scripts\activate)
 pip install -r requirements.txt
-uvicorn main:app --reload --port 8000
+DEMO_MODE=1 uvicorn main:app --reload --port 8000      (Windows: set DEMO_MODE=1, then uvicorn ...)
 ```
 API docs: http://localhost:8000/docs
 
@@ -32,10 +32,11 @@ Open http://localhost:5173. Phones on the same Wi-Fi can open the address Vite p
 
 **Settings** (optional): copy `backend/.env.example` to `backend/.env`.
 - `GEMINI_API_KEY`: without it, agents use built-in answers, so the demo never breaks.
-- `DEMO_MODE=1` (default) turns on presenter shortcuts. Set `0` for anything real (see Security).
+- `DEMO_MODE=1` turns on presenter shortcuts (the example file sets it). Without it, demo mode is **off**: password login only,
+  and no account keeps the demo password (see Security).
 - `LEDGER_KEY`, `RV_SECRET`, `PUBLIC_URL`: see the comments in the file.
 
-All demo accounts use the password `demo1234`. "Reset demo data" on the login or Admin page starts over.
+All demo accounts use the password `demo1234` (demo mode only; a start without demo mode replaces it, the next demo start restores it). "Reset demo data" on the login or Admin page starts over.
 
 ## Deploy (one public address)
 
@@ -120,7 +121,10 @@ every member accepts the current charter before work, verified identity to post 
 conflict-of-interest blocking, expert leads need verification level 2, flagged work blocks submission, only the owner approves
 agent output, AI-use declaration required, rejection needs a failed target, auto-accept only after the window, payouts and credit
 freeze when the ledger fails verification, dataset download limit (5) with every download logged, access log for protected views,
-token expiry (12 h), PBKDF2 password hashing, one account per email.
+token expiry (12 h, tokens without an expiry are refused), PBKDF2 password hashing, one account per email (case-insensitive),
+a brake on password guessing (5 wrong tries in 5 minutes → wait), no secret written in the code (`RV_SECRET` of 32+ characters or a
+random key kept in `backend/.app_secret`), money operations in single transactions (a double click never pays twice),
+bounded numeric inputs, zip-bomb-safe resume parsing, and leak marks keyed with a server secret so nobody can forge a teammate's.
 
 Demo shortcuts, all switched off by `DEMO_MODE=0`: "Viewing as" (log in as anyone without a password) and the public user list;
 demo buttons (accept for every member, add teammates' work, leaked file, tamper and restore, fast-forward the acceptance window,
@@ -155,7 +159,23 @@ reset). Each needs the right role (sponsor or admin) even in demo mode.
 
 All people, money and data are synthetic.
 
+## Quality: ECC review, tests and CI
+
+The project is set up for **ECC (Everything Claude Code)** by Affaan Mustafa (MIT, github.com/affaan-m/ECC): `.claude/settings.json`
+offers the ECC plugin, `.claude/rules/ecc/` holds its rules for Python/FastAPI, React and web, and `CLAUDE.md` says which ECC agent
+reviews which part. ECC's security, FastAPI/Python, React and database reviewers were run on the whole codebase; every confirmed
+finding was reproduced with a failing test first and then fixed. See [docs/ECC_REVIEW.md](docs/ECC_REVIEW.md).
+
+```
+cd backend && pip install -r requirements-dev.txt && python -m pytest -q --cov=. --cov-fail-under=80
+cd frontend && npm run lint
+```
+
+106 backend tests (unit, API, security, corner cases, the 9 stress-test attacks), 81% line coverage of the backend. GitHub Actions
+(`.github/workflows/ci.yml`) runs the tests, Python lint, ESLint and the production build on every push.
+
 ## AI tools used
 
 - Claude (Anthropic) helped design the system and write the code and documentation.
+- ECC (Everything Claude Code) agents and rules were used to review the code and drive the test-first fixes.
 - Gemini API is used at runtime by the scoping and workspace agents.

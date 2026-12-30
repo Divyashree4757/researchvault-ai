@@ -4,10 +4,10 @@ import { useApp } from '../ui.jsx'
 import LedgerView from './project/LedgerView.jsx'
 
 export default function LedgerPage() {
-  const { user, tick } = useApp()
+  const { user, tick, toast } = useApp()
   const [projects, setProjects] = useState([])
   const [pid, setPid] = useState(1)
-  useEffect(() => { api('/projects').then(setProjects) }, [tick])
+  useEffect(() => { api('/projects').then(setProjects).catch(e => toast(e.message, true)) }, [tick, toast])
   return (
     <>
       <div className="page-head">

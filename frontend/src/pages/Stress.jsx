@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { ShieldCheck, ShieldAlert, AlertTriangle, Play, PlayCircle, FlaskConical } from 'lucide-react'
 import { api } from '../api.js'
-import { useApp, Btn, Pill, Alert } from '../ui.jsx'
+import { useApp, Btn, Alert } from '../ui.jsx'
 
 // Every button runs the REAL backend check against a clearly labelled synthetic sandbox project,
 // so judges can attack the platform without disturbing the live demo projects.

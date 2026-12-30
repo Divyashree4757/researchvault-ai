@@ -5,3 +5,7 @@ __pycache__/
 backend/researchvault.db
 backend/.env
 backend/.ledger_key
+backend/.ledger_signing_key
+backend/.app_secret
+.coverage
+.pytest_cache/

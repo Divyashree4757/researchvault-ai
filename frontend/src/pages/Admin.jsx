@@ -5,16 +5,16 @@ import { useApp, Btn, Pill, useAction, Alert, Avatar } from '../ui.jsx'
 import { go } from '../App.jsx'
 
 export default function Admin() {
-  const { user, users, tick, loadUsers } = useApp()
+  const { user, users, tick, loadUsers, toast } = useApp()
   const [run, busy] = useAction()
   const [disputes, setDisputes] = useState([])
   const [projects, setProjects] = useState([])
   const [leak, setLeak] = useState({ pid: 1, text: '', result: null })
   useEffect(() => {
     api('/admin/disputes').then(setDisputes).catch(() => {})
-    api('/projects').then(setProjects)
+    api('/projects').then(setProjects).catch(e => toast(e.message, true))
     loadUsers()
-  }, [tick, loadUsers])
+  }, [tick, loadUsers, toast])
   if (user.role !== 'admin') return <Alert tone="warn" title="Admins only." />
   const pending = users.filter(u => u.role !== 'admin' && (!u.verified || (u.verify_level || 0) < 2 || (u.is_minor && !u.guardian_consent)))
   return (
@@ -45,8 +45,8 @@ export default function Admin() {
           <textarea className="input" aria-label="Leaked file text" placeholder="Paste the text of a file found online" value={leak.text} onChange={e => setLeak({ ...leak, text: e.target.value, result: null })} />
           <div className="row">
             <Btn kind="small" busy={busy} onClick={() => api(`/demo/leaked-file/${leak.pid}`).then(r => setLeak({ ...leak, text: r.text, result: null })).catch(e => run(() => Promise.reject(e)))}>Demo: load a leaked file</Btn>
-            <label className="btn small" style={{ cursor: 'pointer' }}>Attach leaked file (PDF, CSV, TXT)
-              <input type="file" accept=".pdf,.csv,.txt" style={{ display: 'none' }} onChange={e => { const fl = e.target.files[0]; if (!fl) return
+            <label className="btn small file-btn" style={{ cursor: 'pointer' }}>Attach leaked file (PDF, CSV, TXT)
+              <input type="file" accept=".pdf,.csv,.txt" className="sr-only" onChange={e => { const fl = e.target.files[0]; if (!fl) return
                 const rd = new FileReader(); rd.onload = () => setLeak({ ...leak, file: { name: fl.name, b64: rd.result }, result: null }); rd.readAsDataURL(fl) }} /></label>
             <Btn kind="primary" busy={busy} disabled={!leak.text.trim() && !leak.file} onClick={() => run(() => api(`/projects/${leak.pid}/leak-check`, { method: 'POST', body: { text: leak.text, file_b64: leak.file?.b64 || '', file_name: leak.file?.name || '' } }),
               r => r.found ? `Likely source: ${r.name} (${r.alias})` : 'No fingerprint found', r => setLeak({ ...leak, result: r }))}>Trace leak</Btn>

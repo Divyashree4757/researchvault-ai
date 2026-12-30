@@ -121,13 +121,15 @@ function Dataset({ p }) {
   )
 }
 
-function Contributions({ p, w, me }) {
+function Contributions({ p, w }) {
+  const { toast } = useApp()
   const [run, busy] = useAction()
   const [edit, setEdit] = useState({})
   const [chal, setChal] = useState({})
   const [why, setWhy] = useState({})
   const [adj, setAdj] = useState({})
-  const showWhy = id => why[id] ? setWhy({ ...why, [id]: null }) : api(`/contributions/${id}/credit-why`).then(r => setWhy({ ...why, [id]: r }))
+  const showWhy = id => why[id] ? setWhy(w => ({ ...w, [id]: null }))
+    : api(`/contributions/${id}/credit-why`).then(r => setWhy(w => ({ ...w, [id]: r }))).catch(e => toast(e.message, true))
   return (
     <div className="card stack">
       <h3>Contributions <small>each with an owner, a file hash and an AI Contribution Label</small></h3>

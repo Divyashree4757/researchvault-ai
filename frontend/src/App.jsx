@@ -41,7 +41,8 @@ export default function App() {
   useEffect(() => {
     api('/health').then(setHealth).catch(() => setHealth(null))
     loadUsers()
-    api('/me').then(setUser).catch(() => setToken('')).finally(() => setChecked(true))
+    // Only a rejected token logs the user out; a network hiccup or server error keeps them signed in.
+    api('/me').then(setUser).catch(e => { if (e.status === 401 || e.status === 403) setToken('') }).finally(() => setChecked(true))
   }, [loadUsers])
 
   const login = useCallback(async id => {

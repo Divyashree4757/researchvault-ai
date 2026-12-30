@@ -1,4 +1,7 @@
-fastapi
-uvicorn
-pyjwt
-pypdf
+# Pinned so every install (laptop, Docker, CI) runs the versions the tests passed with.
+fastapi==0.170.6
+uvicorn==0.55.0
+pyjwt==2.15.0
+pypdf==6.21.4
+cryptography==50.0.1
+typing_extensions==4.16.0

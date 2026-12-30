@@ -10,9 +10,9 @@ const MY = { sponsor: ['Your project', 'gold'], applied: ['Applied', ''], recomm
   not_selected: ['Not selected', ''], not_recommended: ['Not recommended', ''], blocked: ['Blocked: conflict', 'bad'], exited: ['Exited', ''] }
 
 export default function Projects() {
-  const { user, tick } = useApp()
+  const { user, tick, toast } = useApp()
   const [list, setList] = useState(null)
-  useEffect(() => { api('/projects').then(setList) }, [tick])
+  useEffect(() => { api('/projects').then(setList).catch(e => toast(e.message, true)) }, [tick, toast])
   return (
     <>
       <div className="page-head">

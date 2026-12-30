@@ -72,7 +72,7 @@ function Milestone({ m, p, me, work, dispute }) {
   )
 }
 
-function InProgress({ m, p, me, contribs, run, busy }) {
+function InProgress({ m, me, contribs, run, busy }) {
   const [vals, setVals] = useState({})
   const [neg, setNeg] = useState(false)
   const [note, setNote] = useState('')

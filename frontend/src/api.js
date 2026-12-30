@@ -18,7 +18,9 @@ export async function api(path, { method = 'GET', body } = {}) {
   if (!res.ok) {
     const d = data.detail
     const msg = Array.isArray(d) ? d.map(x => x.msg).join('; ') : d || `Request failed (${res.status})`
-    throw new Error(msg)
+    const err = new Error(msg)
+    err.status = res.status
+    throw err
   }
   return data
 }

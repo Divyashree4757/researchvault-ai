@@ -27,9 +27,10 @@ export function Pill({ tone = '', children, icon: Icon }) {
   return <span className={'pill ' + tone}>{Icon && <Icon size={12} />}{children}</span>
 }
 
-export function Btn({ kind = '', icon: Icon, as, children, busy, ...rest }) {
+export function Btn({ kind = '', icon: Icon, as, children, busy, disabled, ...rest }) {
+  // disabled is taken out of rest so a caller's disabled={false} can never re-enable a busy button (double submits).
   return (
-    <button className={'btn ' + kind} disabled={busy || rest.disabled} {...rest}>
+    <button className={'btn ' + kind} {...rest} disabled={!!(busy || disabled)} aria-busy={busy || undefined}>
       {Icon && <Icon size={15} />}{children}{as && <span className="as">as {as}</span>}
     </button>
   )

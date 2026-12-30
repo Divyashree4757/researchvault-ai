@@ -2,7 +2,7 @@
 past work, projects and certifications. Uses Gemini when a key is set; otherwise a
 built-in rule-based reader, so it always works offline."""
 import io
-import json
+import logging
 import re
 import zipfile
 
@@ -36,6 +36,8 @@ SECTION_WORDS = {
 }
 
 
+MAX_DOCX_XML = 5 * 1024 * 1024  # bytes of unpacked document text we are willing to read
+
 def extract_text(raw: bytes, mime: str) -> str:
     if mime == "application/pdf":
         try:
@@ -45,15 +47,22 @@ def extract_text(raw: bytes, mime: str) -> str:
         try:
             reader = PdfReader(io.BytesIO(raw))
             return "\n".join((page.extract_text() or "") for page in reader.pages[:6])
-        except Exception:
+        except Exception:  # a damaged PDF: keep the upload, read no text, but leave a trace in the log
+            logging.getLogger("researchvault.resume").warning("Could not read text from a PDF resume", exc_info=True)
             return ""
     if mime.endswith("wordprocessingml.document"):  # .docx
         try:
             with zipfile.ZipFile(io.BytesIO(raw)) as z:
-                xml = z.read("word/document.xml").decode("utf-8", "ignore")
+                # A small .docx can unpack to gigabytes (a "zip bomb"); read at most 5 MB of its text.
+                if z.getinfo("word/document.xml").file_size > MAX_DOCX_XML:
+                    logging.getLogger("researchvault.resume").warning("DOCX resume too large when unpacked; text not read")
+                    return ""
+                with z.open("word/document.xml") as f:
+                    xml = f.read(MAX_DOCX_XML + 1).decode("utf-8", "ignore")
             xml = re.sub(r"</w:p>", "\n", xml)
             return re.sub(r"<[^>]+>", "", xml)
         except Exception:
+            logging.getLogger("researchvault.resume").warning("Could not read text from a DOCX resume", exc_info=True)
             return ""
     return ""  # old .doc files are not read
 
@@ -144,14 +153,11 @@ def analyse(text: str):
               "experience (list of objects: role, organisation, period, details), projects (list of objects: title, details), "
               "certifications (list of strings). Use only facts in the resume. Never invent anything.")
     out = ai.gemini("Resume text:\n<resume>\n" + text[:12000] + "\n</resume>", system, want_json=True)
-    if out:
-        try:
-            data = json.loads(re.sub(r"^```json|```$", "", out.strip()).strip())
-            data["skills"] = sorted({s.strip().lower() for s in data.get("skills", []) if s.strip()})
-            data["source"] = "gemini"
-            return data
-        except ValueError:
-            pass
+    data = ai.parse_json_object(out)
+    if data and isinstance(data.get("skills", []), list):
+        data["skills"] = sorted({s.strip().lower() for s in data.get("skills", []) if isinstance(s, str) and s.strip()})
+        data["source"] = "gemini"
+        return data
     rb = rule_based(text)
     exp = []
     for e in rb["experience"]:

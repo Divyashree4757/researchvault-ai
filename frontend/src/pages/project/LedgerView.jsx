@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
-import { ShieldCheck, ShieldAlert, RefreshCw, Pencil, Undo2, Lock, Eye, EyeOff, FilePlus2 } from 'lucide-react'
-import { api } from '../../api.js'
+import { ShieldCheck, ShieldAlert, RefreshCw, Pencil, Undo2, Lock, Eye, EyeOff, FilePlus2, KeyRound, Download } from 'lucide-react'
+import { api, download } from '../../api.js'
 import { useApp, Btn, Pill, useAction, Alert } from '../../ui.jsx'
 
 export default function LedgerView({ projectId, canTamper, canAccess }) {
@@ -19,9 +19,9 @@ export default function LedgerView({ projectId, canTamper, canAccess }) {
       <div className="card stack">
         <div className="row between">
           <div><h3 style={{ margin: 0 }} className="row">{v.ok ? <ShieldCheck size={17} color="var(--ok)" /> : <ShieldAlert size={17} color="var(--bad)" />}Tamper-evident ledger</h3>
-            <span className="small muted">Append-only SHA-256 hash chain. Each entry stores the previous entry's hash. There is no edit or delete route.</span></div>
+            <span className="small muted">Append-only SHA-256 hash chain. Each entry stores the previous entry's hash and is signed with Ed25519 (elliptic-curve). There is no edit or delete route.</span></div>
           <div className="row">
-            <Btn icon={RefreshCw} busy={busy} onClick={async () => { const r = await api(`/projects/${projectId}/ledger/verify`); await load(); toast(r.ok ? `Chain verified. ${r.message}` : `Integrity check failed at entry #${r.broken_at}`, !r.ok) }}>Verify chain</Btn>
+            <Btn icon={RefreshCw} busy={busy} onClick={async () => { try { const r = await api(`/projects/${projectId}/ledger/verify`); await load(); toast(r.ok ? `Chain verified. ${r.message}` : `Integrity check failed at entry #${r.broken_at}`, !r.ok) } catch (e) { toast(e.message, true) } }}>Verify chain</Btn>
             {canTamper && (broken
               ? <Btn kind="primary" icon={Undo2} busy={busy} onClick={() => run(() => api('/demo/restore', { method: 'POST', body: { project_id: projectId } }), 'Original entry restored. The chain verifies again.')}>Restore original entry</Btn>
               : <>
@@ -33,6 +33,12 @@ export default function LedgerView({ projectId, canTamper, canAccess }) {
         {v.ok
           ? <Alert tone="ok" icon={ShieldCheck} title="Chain intact">{v.message}</Alert>
           : <Alert tone="bad" icon={ShieldAlert} title={`Integrity check failed at entry #${broken}`}>{v.message} Payouts and credentials for this project are frozen until it is restored or corrected by a new entry.</Alert>}
+        {data.public_key && <div className="row between small" style={{ flexWrap: 'wrap', gap: 8 }}>
+          <span className="row" title={data.public_key.public_key_hex}><KeyRound size={14} />Signed with <b>Ed25519</b> · public key <span className="mono">{data.public_key.fingerprint}</span> · anyone can check the signatures with it, without trusting this server</span>
+          <span className="row">
+            <a className="btn small" href="/api/ledger/public-key" target="_blank" rel="noreferrer">Public key</a>
+            {canAccess && <Btn kind="small" icon={Download} onClick={() => download(`/projects/${projectId}/ledger/export`, `ledger_project_${projectId}.json`).catch(e => toast(e.message, true))}>Export signed chain</Btn>}
+          </span></div>}
       </div>
       {canTamper && <Correction projectId={projectId} run={run} busy={busy} />}
       {canAccess && <AccessLog projectId={projectId} />}
@@ -54,7 +60,7 @@ export default function LedgerView({ projectId, canTamper, canAccess }) {
                       <div>{e.text}</div>
                       <div className="small muted">By {e.actor}{e.on_behalf_of ? <> · <Pill tone="violet">AI action, owner: {e.on_behalf_of}</Pill></> : null}</div>
                     </>)}
-                  <div className="hs">prev {e.prev_hash.slice(0, 14)}… → hash {e.hash.slice(0, 14)}…{bad ? '  ≠ recomputed hash' : ''}</div>
+                  <div className="hs">prev {e.prev_hash.slice(0, 14)}… → hash {e.hash.slice(0, 14)}…{bad ? (v.reason === 'signature' ? '  · signature invalid' : '  ≠ recomputed hash') : ''}{e.sig ? `  · ${e.sig_alg === 'ed25519' ? 'Ed25519' : 'HMAC'} sig ${e.sig.slice(0, 10)}…` : ''}</div>
                 </div>
               </div>
             </React.Fragment>

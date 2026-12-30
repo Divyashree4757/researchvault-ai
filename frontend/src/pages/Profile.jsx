@@ -68,7 +68,7 @@ export default function Profile() {
   const [busy, setBusy] = useState(false)
   const [over, setOver] = useState(false)
   const input = useRef(null)
-  useEffect(() => { api('/me/resume').then(r => { setResume(r.resume); setProfile(r.profile) }) }, [])
+  useEffect(() => { api('/me/resume').then(r => { setResume(r.resume); setProfile(r.profile) }).catch(e => toast(e.message, true)) }, [toast])
 
   const upload = file => {
     if (!file) return

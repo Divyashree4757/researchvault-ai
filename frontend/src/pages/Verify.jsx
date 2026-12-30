@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react'
-import { ShieldCheck, ShieldAlert, Vault, GraduationCap, FileText, Scale, BadgeCheck } from 'lucide-react'
+import { ShieldCheck, ShieldAlert, Vault, GraduationCap, FileText, Scale, BadgeCheck, KeyRound } from 'lucide-react'
 import { api, MODEL_NAME } from '../api.js'
 import { AiLabel } from '../ui.jsx'
 
@@ -87,6 +87,9 @@ export default function Verify({ hash, profile }) {
             </dl>
             <AiLabel human={100 - (d.ai_share || 0)} ai={d.ai_share || 0} />
             <div className="mono muted" style={{ wordBreak: 'break-all' }}>{d.cred_hash}</div>
+            {d.algorithm && <div className="row small" style={{ alignItems: 'flex-start' }}><KeyRound size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+              <span>Digital signature: <b>{d.algorithm}</b>, {d.signature_valid ? 'valid' : 'NOT valid'} · issuer public key <span className="mono">{d.fingerprint}</span>.
+                <span className="muted"> The signature can be checked with the public key alone, even without this server.</span></span></div>}
             {d.profile && <div style={{ borderTop: '1px solid var(--line)', paddingTop: 14 }}><Profile p={d.profile} /></div>}
             {d.work?.length > 0 && <div style={{ borderTop: '1px solid var(--line)', paddingTop: 14 }}><Work work={d.work} name={d.name} current={d.project_id} /></div>}
           </>
