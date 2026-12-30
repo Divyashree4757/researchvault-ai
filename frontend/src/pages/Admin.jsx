@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
-import { ShieldCheck, Scale, Fingerprint, RotateCcw, UserCheck, GraduationCap, Ban, BadgeCheck, Radar, ChevronDown, ChevronUp } from 'lucide-react'
-import { api } from '../api.js'
+import { ShieldCheck, Scale, Fingerprint, RotateCcw, UserCheck, GraduationCap, Ban, BadgeCheck, Radar, ChevronDown, ChevronUp, Send, KeyRound, BarChart3 } from 'lucide-react'
+import { api, inr } from '../api.js'
+import { LinkBox } from './Access.jsx'
 import { useApp, Btn, Pill, useAction, Alert, Avatar } from '../ui.jsx'
 import { go } from '../App.jsx'
 
@@ -22,6 +23,7 @@ export default function Admin() {
       <div className="page-head"><div><div className="eyebrow">Governance</div><h1>Admin</h1>
         <p className="sub" style={{ margin: '4px 0 0' }}>Admins verify identities, decide disputes from evidence and audit the ledger. They cannot edit ledger entries or payments: every decision is a new entry.</p></div>
         <Btn icon={RotateCcw} busy={busy} onClick={() => run(() => api('/demo/reset', { method: 'POST' }), 'Demo data reset to the starting point', () => go('projects'))}>Reset demo data</Btn></div>
+      <PilotTools projects={projects} users={users} />
       <div className="grid g2">
         <div className="card stack">
           <h3><UserCheck size={16} />Identity verification <small>level 1: ID · level 2: institution · expert leads need level 2</small></h3>
@@ -85,6 +87,61 @@ export default function Admin() {
 }
 
 // A challenge to accepted work: its research credit is frozen until the admin restores or revokes it.
+// Pilot tools: invite people by link, issue password links, and watch the numbers a pilot is judged on.
+function PilotTools({ projects, users }) {
+  const [run, busy] = useAction()
+  const [inv, setInv] = useState({ role: 'student', email: '', project_id: '', days: 7 })
+  const [link, setLink] = useState(null)
+  const [who, setWho] = useState('')
+  const [reset, setReset] = useState(null)
+  const [stats, setStats] = useState(null)
+  useEffect(() => { api('/admin/analytics').then(setStats).catch(() => {}) }, [link, reset])
+  const people = users.filter(u => u.role !== 'admin')
+  return (
+    <div className="grid g2">
+      <div className="card stack">
+        <h3><Send size={16} />Invite people <small>one-time link, sent by you</small></h3>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <select className="input" aria-label="Role" value={inv.role} onChange={e => setInv({ ...inv, role: e.target.value })} style={{ width: 'auto' }}>
+            <option value="student">Student</option><option value="expert">Expert</option><option value="sponsor">Sponsor</option></select>
+          <input className="input" aria-label="Email (optional)" placeholder="Email (optional: locks the invite to it)" value={inv.email} onChange={e => setInv({ ...inv, email: e.target.value })} style={{ flex: 1, minWidth: 180 }} />
+        </div>
+        <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+          <select className="input" aria-label="Project (optional)" value={inv.project_id} disabled={inv.role === 'sponsor'} onChange={e => setInv({ ...inv, project_id: e.target.value })} style={{ flex: 1 }}>
+            <option value="">No project (platform invite)</option>{projects.map(p => <option key={p.id} value={p.id}>{p.title}</option>)}</select>
+          <select className="input" aria-label="Valid for" value={inv.days} onChange={e => setInv({ ...inv, days: Number(e.target.value) })} style={{ width: 'auto' }}>
+            {[1, 3, 7, 14, 30].map(d => <option key={d} value={d}>{d} day{d > 1 ? 's' : ''}</option>)}</select>
+          <Btn kind="primary" icon={Send} busy={busy} onClick={() => run(() => api('/invites', { method: 'POST', body: { ...inv, project_id: inv.role !== 'sponsor' && inv.project_id ? Number(inv.project_id) : null } }), 'Invite link ready: copy it and send it', setLink)}>Create invite link</Btn>
+        </div>
+        {link && <LinkBox link={link.link} note={`For a ${link.role}. Works once, until ${link.expires_at}. Only a fingerprint of the link is stored.`} />}
+        <h3 style={{ marginTop: 8 }}><KeyRound size={16} />Password link</h3>
+        <div className="row" style={{ gap: 8 }}>
+          <select className="input" aria-label="Person" value={who} onChange={e => setWho(e.target.value)} style={{ flex: 1 }}>
+            <option value="">Choose a person</option>{people.map(u => <option key={u.id} value={u.id}>{u.name} · {u.email}</option>)}</select>
+          <Btn busy={busy} disabled={!who} onClick={() => run(() => api(`/admin/users/${who}/reset-link`, { method: 'POST' }), 'Password link ready', setReset)}>Create link</Btn>
+        </div>
+        {reset && <LinkBox link={reset.link} note={`Works once, for 24 hours. Setting a password signs out the person's older logins.`} />}
+      </div>
+      <div className="card stack">
+        <h3><BarChart3 size={16} />Pilot numbers <small>counted from the ledger</small></h3>
+        {!stats ? <p className="muted">Loading…</p> : <>
+          <div className="impact" style={{ gridTemplateColumns: 'repeat(4, minmax(0, 1fr))' }}>
+            <div><span className="v">{stats.projects_started}/{stats.projects}</span><span className="l">Projects started</span></div>
+            <div><span className="v">{stats.milestones_accepted}</span><span className="l">Milestones accepted</span></div>
+            <div><span className="v">{inr(stats.money_released)}</span><span className="l">Paid to people</span></div>
+            <div><span className="v">{stats.open_disputes}</span><span className="l">Open disputes</span></div>
+          </div>
+          <div className="small muted">People: {Object.entries(stats.users).map(([r, n]) => `${n} ${r}${n === 1 ? '' : 's'}`).join(' · ')}</div>
+          <div className="tbl"><table>
+            <thead><tr><th>Week of</th><th className="num">Active people</th><th className="num">Contributions</th><th className="num">Milestones accepted</th></tr></thead>
+            <tbody>{stats.weeks.map(w => <tr key={w.week}><td>{w.week}</td><td className="num">{w.active_users}</td><td className="num">{w.contributions}</td><td className="num">{w.milestones_accepted}</td></tr>)}</tbody>
+          </table></div>
+        </>}
+      </div>
+    </div>
+  )
+}
+
 function CreditChallenge({ d, run, busy }) {
   const pts = (d.credits || []).reduce((a, c) => a + (c?.points || 0), 0)
   return (

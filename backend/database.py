@@ -95,13 +95,34 @@ CREATE TABLE IF NOT EXISTS collusion_flags (
   pair_key TEXT, user_a INTEGER, user_b INTEGER, risk INTEGER, evidence TEXT, status TEXT DEFAULT 'open',
   decided_by INTEGER, note TEXT, ledger_seq INTEGER, created_at TEXT, updated_at TEXT
 );
+CREATE TABLE IF NOT EXISTS invites (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT UNIQUE NOT NULL, role TEXT NOT NULL, email TEXT, project_id INTEGER,
+  created_by INTEGER, created_at TEXT, expires_at TEXT, used_by INTEGER, used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS reset_tokens (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash TEXT UNIQUE NOT NULL, user_id INTEGER NOT NULL, created_by INTEGER,
+  created_at TEXT, expires_at TEXT, used_at TEXT
+);
+CREATE TABLE IF NOT EXISTS peer_ratings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    milestone_id INTEGER NOT NULL,
+    rater_id INTEGER NOT NULL,
+    shares TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(milestone_id, rater_id)
+);
+CREATE TABLE IF NOT EXISTS checkpoints (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT UNIQUE NOT NULL, body TEXT NOT NULL, signature TEXT NOT NULL, created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS demo_backup (
   id INTEGER PRIMARY KEY AUTOINCREMENT, ledger_id INTEGER, payload TEXT
 );
 """
 
 TABLES = ["users", "projects", "charters", "acceptances", "members", "milestones", "contributions",
-          "agent_actions", "disputes", "payouts", "credentials", "credits", "ledger", "access_log", "file_copies", "collusion_flags", "demo_backup"]
+          "agent_actions", "disputes", "payouts", "credentials", "credits", "ledger", "access_log", "file_copies", "collusion_flags", "invites", "reset_tokens", "checkpoints", "peer_ratings", "demo_backup"]
 
 db = sqlite3.connect(DB_PATH, check_same_thread=False)
 db.row_factory = sqlite3.Row
@@ -109,7 +130,8 @@ db.row_factory = sqlite3.Row
 
 RESUME_COLUMNS = [("resume_name", "TEXT"), ("resume_type", "TEXT"), ("resume_data", "TEXT"),
                   ("resume_hash", "TEXT"), ("resume_uploaded_at", "TEXT"),
-                  ("resume_profile", "TEXT"), ("password_hash", "TEXT"), ("verify_level", "INTEGER DEFAULT 0")]
+                  ("resume_profile", "TEXT"), ("password_hash", "TEXT"), ("verify_level", "INTEGER DEFAULT 0"),
+                  ("token_version", "INTEGER DEFAULT 0")]  # raised on password reset: older logins stop working
 
 # Disputes also carry challenges to research credit (kind='credit').
 LEDGER_COLUMNS = [("sig", "TEXT"), ("sig_alg", "TEXT")]

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
 import { ShieldCheck, ShieldAlert, ExternalLink, GraduationCap, ArrowRight, Ban, Wifi, QrCode } from 'lucide-react'
-import { api, inr, publicBase, isPaid, MODEL_NAME } from '../api.js'
+import { api, inr, publicBase, isPaid, MODEL_NAME, download } from '../api.js'
 import { useApp, Pill, AiLabel, Locked, Btn } from '../ui.jsx'
 import { go } from '../App.jsx'
 import { LevelBar, StatusPill, WhatIsCredit } from './Credits.jsx'
@@ -74,7 +74,10 @@ export default function Passport({ uid }) {
               {c.credit && <div className="row"><span className="cred-credit"><GraduationCap size={13} />+{c.credit.points} Research Credits</span>
                 <StatusPill status={c.verified ? c.credit.status : 'paused'} /><span className="seq-chip">Ledger #{c.credit.ledger_seq}</span>
                 {c.credit.revoked > 0 && <Pill icon={Ban}>{c.credit.revoked} revoked after review</Pill>}</div>}
-              <a className="row small" href={url} target="_blank" rel="noreferrer"><ExternalLink size={13} />Open public verification page</a>
+              <div className="row" style={{ gap: 12, flexWrap: 'wrap' }}>
+                <a className="row small" href={url} target="_blank" rel="noreferrer"><ExternalLink size={13} />Open public verification page</a>
+                <button type="button" className="btn ghost small" onClick={() => download(`/credentials/${c.cred_hash}/vc`, `credential-${c.cred_hash.slice(0, 12)}.jwt`)}>Download verifiable credential (W3C)</button>
+              </div>
             </div>
             <div className="stack" style={{ alignItems: 'center', gap: 6 }}>
               <div className="qr" data-qr={url}>{base ? <QRCodeSVG value={url} size={136} marginSize={2} /> : <div style={{ width: 136, height: 136 }} />}</div>

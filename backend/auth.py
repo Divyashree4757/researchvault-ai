@@ -37,14 +37,20 @@ SECRET = _load_secret()
 TOKEN_HOURS = 12
 
 
-def make_token(uid: int) -> str:
-    """Tokens expire after 12 hours; PyJWT rejects expired tokens in read_token."""
-    return jwt.encode({"uid": uid, "exp": int(time.time()) + TOKEN_HOURS * 3600}, SECRET, algorithm="HS256")
+def make_token(uid: int, version: int = 0) -> str:
+    """Tokens expire after 12 hours. `tv` is the user's token version: a password reset raises it, so every
+    login made before the reset stops working."""
+    return jwt.encode({"uid": uid, "tv": int(version or 0), "exp": int(time.time()) + TOKEN_HOURS * 3600},
+                      SECRET, algorithm="HS256")
+
+
+def read_claims(token: str) -> dict:
+    """Rejects tokens that are unsigned, signed with another key, expired, or missing an expiry."""
+    return jwt.decode(token, SECRET, algorithms=["HS256"], options={"require": ["exp", "uid"]})
 
 
 def read_token(token: str) -> int:
-    """Rejects tokens that are unsigned, signed with another key, expired, or missing an expiry."""
-    return int(jwt.decode(token, SECRET, algorithms=["HS256"], options={"require": ["exp", "uid"]})["uid"])
+    return int(read_claims(token)["uid"])
 
 
 DEMO_PASSWORD = "demo1234"

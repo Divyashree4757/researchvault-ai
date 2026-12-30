@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { FolderKanban, Link2, IdCard, ShieldCheck, LogOut, Vault, Users, Bot, LayoutDashboard, UserCircle, GraduationCap, FlaskConical } from 'lucide-react'
+import { FolderKanban, Link2, IdCard, ShieldCheck, LogOut, Vault, Users, Bot, LayoutDashboard, UserCircle, GraduationCap, FlaskConical , FileSearch } from 'lucide-react'
 import { api, setToken } from './api.js'
 import { Ctx, useToasts, Avatar, Pill } from './ui.jsx'
 import Login from './pages/Login.jsx'
@@ -8,6 +8,8 @@ import Project from './pages/Project.jsx'
 import LedgerPage from './pages/LedgerPage.jsx'
 import Passport from './pages/Passport.jsx'
 import Verify from './pages/Verify.jsx'
+import { Join, ResetPassword } from './pages/Access.jsx'
+import Check from './pages/Check.jsx'
 import Admin from './pages/Admin.jsx'
 import Dashboard from './pages/Dashboard.jsx'
 import Profile from './pages/Profile.jsx'
@@ -58,6 +60,9 @@ export default function App() {
     [user, users, toast, refresh, tick, login, loadUsers, health])
 
   const [section, a, b] = parts
+  if (section === 'check') return <Ctx.Provider value={ctx}><Check />{toastView}</Ctx.Provider>
+  if (section === 'join') return <Ctx.Provider value={ctx}><Join token={a} />{toastView}</Ctx.Provider>
+  if (section === 'reset') return <Ctx.Provider value={ctx}><ResetPassword token={a} />{toastView}</Ctx.Provider>
   if (section === 'verify') return <Ctx.Provider value={ctx}><Verify hash={a} profile={a === 'profile' ? Number(b) : null} />{toastView}</Ctx.Provider>
   if (!checked) return null
   if (!user) return <Ctx.Provider value={ctx}>{section === 'logged-out' ? <LoggedOut /> : <Login />}{toastView}</Ctx.Provider>
@@ -78,6 +83,7 @@ export default function App() {
     ['dashboard', 'Dashboard', LayoutDashboard],
     ['projects', 'Projects', FolderKanban],
     ['ledger', 'Ledger audit', Link2],
+    ['check', 'Check a record', FileSearch],
     ...(user.role === 'student' || user.role === 'expert' ? [['credits', 'Research credit', GraduationCap], ['passport', 'Research Passport', IdCard]] : []),
     ['profile', user.role === 'student' || user.role === 'expert' ? 'Profile and resume' : 'Profile', UserCircle],
     ...(user.role === 'admin' ? [['admin', 'Admin', ShieldCheck], ['stress', 'Trust & AI stress test', FlaskConical]] : []),

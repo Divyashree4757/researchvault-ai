@@ -48,10 +48,13 @@ import rewards  # noqa: E402
 import resume_parser  # noqa: E402
 import seed  # noqa: E402
 import credits  # noqa: E402
-from auth import DEMO_PASSWORD, check_password, hash_password, make_token, read_token  # noqa: E402
+from auth import DEMO_PASSWORD, check_password, hash_password, make_token, read_claims  # noqa: E402
 import database  # noqa: E402
 from database import J, dumps, init_db, now, row, rows, run  # noqa: E402
 from seed import PAID_MODELS, MODEL_NAMES, SENSITIVITY  # noqa: E402
+
+# INVITE_ONLY=1: sign-up needs an invite link (for pilots with real people).
+INVITE_ONLY = os.environ.get("INVITE_ONLY", "0") == "1"
 
 # Demo mode (presenter shortcuts: log in as any demo user, demo buttons) is OFF unless DEMO_MODE=1 is set.
 DEMO_MODE = os.environ.get("DEMO_MODE", "0") == "1"
@@ -87,8 +90,9 @@ def secure_demo_accounts():
 
 
 init_db()
-if not row("SELECT id FROM users LIMIT 1"):
-    seed.seed()
+_FRESH = not row("SELECT id FROM users LIMIT 1")
+if _FRESH and DEMO_MODE:
+    seed.seed()   # demo: synthetic people and projects. Outside demo mode a clean start happens below (bootstrap_clean).
 ledger.upgrade_signatures()
 run("UPDATE users SET verify_level=2 WHERE verified=1 AND (verify_level IS NULL OR verify_level=0)")  # older databases
 secure_demo_accounts()
@@ -115,13 +119,21 @@ def current_user(authorization: Optional[str] = Header(None)):
     if not authorization or not authorization.startswith("Bearer "):
         fail(401, "Log in first.")
     try:
-        uid = read_token(authorization[7:])
+        claims = read_claims(authorization[7:])
+        uid = int(claims["uid"])
     except Exception:
         fail(401, "Your session has expired. Log in again.")
     u = user_by_id(uid)
     if not u:
         fail(401, "This account no longer exists. Log in again.")
+    if int(claims.get("tv", 0)) != int(u.get("token_version") or 0):
+        fail(401, "Your password was changed. Log in again.")
     return u
+
+
+def session_token(uid):
+    u = row("SELECT token_version FROM users WHERE id=?", (uid,))
+    return make_token(uid, (u or {}).get("token_version") or 0)
 
 
 def optional_user(authorization: Optional[str] = Header(None)):
@@ -278,6 +290,7 @@ class SignupIn(BaseModel):
     skills: List[str] = []
     is_minor: bool = False
     coi: List[Dict[str, str]] = []  # declared conflicts: [{"org": ..., "reason": ...}]
+    invite: str = ""  # one-time invite link token, if the person was invited
 
 
 LEVELS = {0: "Not verified", 1: "ID verified", 2: "ID and institution verified"}
@@ -314,7 +327,7 @@ def login(body: LoginIn):
     require(DEMO_MODE, "Switching user without a password is a demo feature and is switched off.", 403)
     u = user_by_id(body.user_id)
     require(u, "No such user.", 404)
-    return {"token": make_token(u["id"]), "user": public_user(u)}
+    return {"token": session_token(u["id"]), "user": public_user(u)}
 
 
 # Simple in-memory brake on password guessing: 5 failed attempts for one email from one address in 5 minutes
@@ -347,13 +360,23 @@ def login_password(body: PasswordLoginIn, request: Request):
         fail(401, "That email and password do not match. Check both and try again.")
     with _login_lock:
         LOGIN_FAILURES.pop(key, None)
-    return {"token": make_token(u["id"]), "user": public_user(user_by_id(u["id"]))}
+    return {"token": session_token(u["id"]), "user": public_user(user_by_id(u["id"]))}
 
 
 @app.post("/api/signup")
+@atomic
 def signup(body: SignupIn):
-    require(body.role in ("student", "expert", "sponsor"), "Role must be student, expert or sponsor.", 400)
     email = body.email.strip().lower()
+    inv = None
+    if body.invite:
+        inv = row("SELECT * FROM invites WHERE token_hash=?", (token_hash(body.invite),))
+        require(inv, "This invite link is not valid.", 404)
+        require(not inv["used_at"] and inv["expires_at"] > now(), "This invite link has expired or was already used. Ask for a new one.", 410)
+        require(not inv["email"] or inv["email"] == email, "This invite was made for a different email address.", 403)
+        body.role = inv["role"]
+    else:
+        require(not INVITE_ONLY, "Sign-up is by invitation. Ask the platform or a project sponsor for an invite link.", 403)
+    require(body.role in ("student", "expert", "sponsor"), "Role must be student, expert or sponsor.", 400)
     require(body.name.strip() and email, "Name and email are required.", 400)
     require(len(body.password) >= 8, "Choose a password with at least 8 characters.", 400)
     require(not row("SELECT id FROM users WHERE lower(email)=?", (email,)),
@@ -361,12 +384,25 @@ def signup(body: SignupIn):
     coi = clean_coi(body.coi)
     uid = run("INSERT INTO users (name,email,role,org,skills,verified,is_minor,password_hash,coi,verify_level,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
               (body.name.strip(), email, body.role, body.org, dumps([s.lower() for s in body.skills]),
-               0, int(body.is_minor), hash_password(body.password), dumps(coi), 0, now()))
-    log(0, "SIGNUP", uid, f"{{u:{uid}}} signed up as {body.role}; waiting for admin verification", public=True, user_id=uid)
+               1 if inv else 0, int(body.is_minor), hash_password(body.password), dumps(coi), 1 if inv else 0, now()))
+    if inv:
+        # The person who invited them vouches for who they are (level 1); experts still need level 2 to lead.
+        run("UPDATE invites SET used_by=?, used_at=? WHERE id=?", (uid, now(), inv["id"]))
+        log(inv["project_id"] or 0, "INVITE_USED", uid, f"{{u:{uid}}} joined as {body.role} with an invite from {{u:{inv['created_by']}}}",
+            public=True, user_id=uid)
+        if inv["project_id"]:
+            pid = inv["project_id"]
+            n = row("SELECT COUNT(*) c FROM members WHERE project_id=? AND kind=?", (pid, body.role))["c"]
+            alias = f"Student {chr(65 + n)}" if body.role == "student" else f"Expert E{n + 1:02d}"
+            run("INSERT INTO members (project_id,user_id,kind,alias,status,reason,created_at) VALUES (?,?,?,?,?,?,?)",
+                (pid, uid, body.role, alias, "applied", "Invited by the sponsor", now()))
+            log(pid, "APPLIED", uid, f"{{u:{uid}}} applied as {body.role} through the sponsor's invite", public=True)
+    else:
+        log(0, "SIGNUP", uid, f"{{u:{uid}}} signed up as {body.role}; waiting for admin verification", public=True, user_id=uid)
     if coi:
         log(0, "COI_DECLARED", uid, f"{{u:{uid}}} declared {len(coi)} conflict(s) of interest: " + ", ".join(c["org"] for c in coi),
             public=True, user_id=uid)
-    return {"token": make_token(uid), "user": public_user(user_by_id(uid))}
+    return {"token": session_token(uid), "user": public_user(user_by_id(uid))}
 
 
 @app.get("/api/me")
@@ -866,6 +902,10 @@ def rebudget(pid, terms):
     ms = rows("SELECT * FROM milestones WHERE project_id=? ORDER BY seq", (pid,))
     paid = terms["engagement"] in PAID_MODELS
     if not paid:
+        worked = [m for m in ms if m["escrow"] == "locked" and m["status"] != "accepted" and
+                  row("SELECT id FROM contributions WHERE milestone_id=? LIMIT 1", (m["id"],))]
+        require(not worked, f"The team has already submitted work in {worked[0]['title'] if worked else ''}. "
+                "Cancel that sprint first, which pays the team its kill fee, or finish its review.", 409)
         # Sprint amounts are kept (an unpaid sprint pays ₹0 whatever its amount), so restoring paid terms restores the same split.
         return {"refund": [m for m in ms if m["escrow"] == "locked" and m["status"] != "accepted"], "amounts": {}}
     fixed = sum(m["amount"] for m in ms if m["status"] == "accepted" or m["escrow"] == "locked")
@@ -932,7 +972,7 @@ def start_sprint(mid: int, u=Depends(current_user)):
         return {"ok": True}
     require(m["status"] == "planned", "This sprint has already started.", 409)
     prev = row("SELECT status FROM milestones WHERE project_id=? AND seq=?", (p["id"], m["seq"] - 1))
-    require(not prev or prev["status"] == "accepted", "Finish the previous sprint first.", 409)
+    require(not prev or prev["status"] in ("accepted", "cancelled"), "Finish the previous sprint first.", 409)
     if paid:
         require(m["amount"] > 0, "This sprint has no amount to lock.", 400)
         run("UPDATE milestones SET escrow='locked', status='in_progress' WHERE id=?", (mid,))
@@ -1120,7 +1160,7 @@ def fair_swap(m, actor_id, mode="accepted", pct=100, note=""):
         run("UPDATE credentials SET sig=? WHERE cred_hash=?", (ledger.sign(cred_hash), cred_hash))
     log(pid, "CREDENTIAL_ISSUED", "system", f"QR-verified certificates and Passport entries issued for {m['title']}",
         public=True, milestone=m["id"])
-    if not rows("SELECT id FROM milestones WHERE project_id=? AND status!='accepted'", (pid,)):
+    if not rows("SELECT id FROM milestones WHERE project_id=? AND status NOT IN ('accepted','cancelled')", (pid,)):
         run("UPDATE projects SET status='completed' WHERE id=?", (pid,))
     award_credits(p, get_milestone(m["id"]))  # Verified Research Credit, backed by CREDIT_AWARDED entries
     return lines
@@ -2874,6 +2914,8 @@ def seed_history():
     if row("SELECT id FROM projects WHERE title LIKE 'Crop-leaf%'"):
         return
     ids = {r["name"]: r["id"] for r in rows("SELECT id,name FROM users")}
+    if "Prof. Kavita Iyer" not in ids:   # not a demo database (clean start for a pilot): no demo history
+        return
     sponsor = ids["Prof. Kavita Iyer"]
     t = now()
     brief = "Synthetic leaf images from a partner farm; labels for 4 disease classes. Confidential."
@@ -3516,6 +3558,598 @@ def stress_test(name: str, u=Depends(current_user)):
                                                       f"Restored from the signed backup: {r['verify']['message']}"],
                              p, [last()], f"Entry #{t['edited_seq']} edited and the chain re-hashed in the database")
     fail(404, "Unknown test.")
+
+
+# ======================================================================
+# Pilot readiness: invite links, password-reset links, clean start, pilot analytics.
+# Links are copied and sent by hand during pilots, so no email service is needed.
+# Only a hash of each link's secret is stored; the secret itself is never logged.
+# ======================================================================
+import secrets as _secrets  # noqa: E402
+
+INVITE_ROLES = {"admin": ("student", "expert", "sponsor"), "sponsor": ("student", "expert")}
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(("rv-link:" + (token or "")).encode()).hexdigest()
+
+
+def later(hours: float) -> str:
+    return (datetime.now(database.IST) + timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+
+
+class InviteIn(BaseModel):
+    role: str
+    email: str = Field("", max_length=200)
+    project_id: Optional[int] = None
+    days: int = Field(7, ge=1, le=30)
+
+
+@app.post("/api/invites")
+@atomic
+def create_invite(body: InviteIn, u=Depends(current_user)):
+    """A sponsor invites students and experts to one of their projects; the admin can invite anyone but an admin."""
+    allowed = INVITE_ROLES.get(u["role"])
+    require(allowed, "Only the platform admin and project sponsors can invite people.")
+    require(body.role in allowed, f"You can invite: {', '.join(allowed)}.", 400 if body.role == "admin" else 403)
+    if body.project_id is not None:
+        p = get_project(body.project_id)
+        require(u["role"] == "admin" or p["sponsor_id"] == u["id"], "You can only invite people to your own projects.")
+        require(body.role in ("student", "expert"), "Projects take students and experts.", 400)
+    elif u["role"] == "sponsor":
+        fail(400, "Choose which of your projects the person is invited to.")
+    token = _secrets.token_urlsafe(24)
+    email = body.email.strip().lower()
+    run("INSERT INTO invites (token_hash,role,email,project_id,created_by,created_at,expires_at) VALUES (?,?,?,?,?,?,?)",
+        (token_hash(token), body.role, email, body.project_id, u["id"], now(), later(24 * body.days)))
+    log(body.project_id or 0, "INVITE_CREATED", u["id"],
+        f"{{u:{u['id']}}} created a {body.days}-day invite for a {body.role}" + (" for a named email" if email else ""),
+        public=False)
+    return {"token": token, "link": f"/#/join/{token}", "role": body.role, "expires_at": later(24 * body.days)}
+
+
+@app.get("/api/invites/{token}")
+def read_invite(token: str):
+    """What the person sees when they open an invite link (no login needed)."""
+    inv = row("SELECT * FROM invites WHERE token_hash=?", (token_hash(token),))
+    if not inv:
+        return {"valid": False, "reason": "This invite link is not valid."}
+    valid = not inv["used_at"] and inv["expires_at"] > now()
+    p = row("SELECT id, title FROM projects WHERE id=?", (inv["project_id"],)) if inv["project_id"] else None
+    by = user_by_id(inv["created_by"])
+    return {"valid": valid, "role": inv["role"], "project": p["title"] if p else None, "project_id": p["id"] if p else None,
+            "invited_by": by["name"] if by else None,
+            "email": inv["email"] or None, "expires_at": inv["expires_at"],
+            "reason": None if valid else "This invite has expired or was already used. Ask for a new one."}
+
+
+@app.post("/api/admin/users/{uid}/reset-link")
+@atomic
+def create_reset_link(uid: int, u=Depends(current_user)):
+    admin_only(u)
+    target = user_by_id(uid)
+    require(target, "User not found.", 404)
+    return issue_reset_link(uid, u["id"], 24)
+
+
+def issue_reset_link(uid, by, hours):
+    token = _secrets.token_urlsafe(24)
+    run("INSERT INTO reset_tokens (token_hash,user_id,created_by,created_at,expires_at) VALUES (?,?,?,?,?)",
+        (token_hash(token), uid, by, now(), later(hours)))
+    log(0, "PASSWORD_RESET_ISSUED", by if by else "system", f"A {hours}-hour password link was issued for {{u:{uid}}}",
+        public=False, user_id=uid)
+    return {"token": token, "link": f"/#/reset/{token}", "expires_at": later(hours)}
+
+
+class PasswordResetIn(BaseModel):
+    token: str = Field(max_length=200)
+    password: str = Field(max_length=200)
+
+
+@app.post("/api/password-reset")
+@atomic
+def password_reset(body: PasswordResetIn):
+    t = row("SELECT * FROM reset_tokens WHERE token_hash=?", (token_hash(body.token),))
+    require(t, "This link is not valid.", 404)
+    require(not t["used_at"] and t["expires_at"] > now(), "This link has expired or was already used. Ask the admin for a new one.", 410)
+    require(len(body.password) >= 8, "Choose a password with at least 8 characters.", 400)
+    run("UPDATE users SET password_hash=?, token_version=COALESCE(token_version,0)+1 WHERE id=?",
+        (hash_password(body.password), t["user_id"]))
+    run("UPDATE reset_tokens SET used_at=? WHERE id=?", (now(), t["id"]))
+    log(0, "PASSWORD_CHANGED", t["user_id"], f"{{u:{t['user_id']}}} set a new password; older logins were signed out",
+        public=False, user_id=t["user_id"])
+    u = user_by_id(t["user_id"])
+    with _login_lock:
+        for k in [k for k in LOGIN_FAILURES if k[1] == (u["email"] or "").lower()]:
+            LOGIN_FAILURES.pop(k, None)
+    return {"ok": True, "email": u["email"]}
+
+
+def bootstrap_clean(admin_email: str):
+    """Pilot start: an empty platform with one admin account and a one-time link to set its password."""
+    database.wipe()
+    uid = run("INSERT INTO users (name,email,role,org,skills,verified,is_minor,password_hash,coi,verify_level,created_at) "
+              "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+              ("Platform Admin", admin_email.strip().lower(), "admin", "ResearchVault", "[]", 1, 0,
+               hash_password(_secrets.token_urlsafe(24)), "[]", 2, now()))
+    log(0, "PLATFORM_STARTED", "system", f"Clean start: {{u:{uid}}} is the first admin", public=True, user_id=uid)
+    return {"admin_id": uid, "setup_link": issue_reset_link(uid, None, 72)["link"]}
+
+
+@app.get("/api/admin/analytics")
+def pilot_analytics(u=Depends(current_user)):
+    """Numbers a pilot is judged on, counted from the database and the ledger. No tracking scripts."""
+    admin_only(u)
+    real = "SELECT id FROM projects WHERE status!='sandbox'"
+    users = {r["role"]: r["n"] for r in rows("SELECT role, COUNT(*) n FROM users WHERE email NOT LIKE '%@sandbox.example' GROUP BY role")}
+    started = row(f"SELECT COUNT(DISTINCT project_id) n FROM milestones WHERE status!='planned' AND project_id IN ({real})")["n"]
+    accepted = row(f"SELECT COUNT(*) n FROM milestones WHERE status='accepted' AND project_id IN ({real})")["n"]
+    released = row(f"SELECT COALESCE(SUM(amount),0) s FROM payouts WHERE label IN ('Student','Expert') AND project_id IN ({real})")["s"]
+    disputes = row("SELECT COUNT(*) n FROM disputes WHERE status='open'")["n"]
+    today = datetime.now(database.IST).date()
+    monday = today - timedelta(days=today.weekday())
+    weeks = []
+    for i in range(7, -1, -1):
+        start = monday - timedelta(weeks=i)
+        end = start + timedelta(days=7)
+        a, b = start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d")
+        active = row("SELECT COUNT(DISTINCT actor) n FROM ledger WHERE ts>=? AND ts<? AND actor GLOB '[0-9]*'", (a, b))["n"]
+        work = row("SELECT COUNT(*) n FROM ledger WHERE type='CONTRIBUTION' AND ts>=? AND ts<?", (a, b))["n"]
+        paid = row("SELECT COUNT(*) n FROM ledger WHERE type='MILESTONE_ACCEPTED' AND ts>=? AND ts<?", (a, b))["n"]
+        weeks.append({"week": a, "active_users": active, "contributions": work, "milestones_accepted": paid})
+    return {"users": users, "projects": row(f"SELECT COUNT(*) n FROM projects WHERE id IN ({real})")["n"],
+            "projects_started": started, "milestones_accepted": accepted, "money_released": released,
+            "open_disputes": disputes, "weeks": weeks}
+
+
+if _FRESH and not DEMO_MODE:
+    _start = bootstrap_clean(os.environ.get("ADMIN_EMAIL", "admin@researchvault.local"))
+    print("ResearchVault: clean start. Set the admin password within 72 hours at <your address>" + _start["setup_link"])
+
+
+# ======================================================================
+# Verifiable Research Record: things a sponsor, college or employer can check WITHOUT trusting this server.
+# Every document is signed with the same Ed25519 key that signs the ledger; the public key is published at
+# /api/ledger/public-key and /.well-known/did.json, and tools/verify_record.py checks any of them offline.
+# Signing rule (reports and checkpoints): digest = SHA-256 of the canonical JSON (sorted keys, no spaces, UTF-8)
+# of the document without its "signature" field; signature = Ed25519 over that hex digest.
+# ======================================================================
+import base64 as _b64r  # noqa: E402
+
+import jwt as _jwt  # noqa: E402
+from fastapi.responses import PlainTextResponse  # noqa: E402
+
+
+def canonical(doc) -> str:
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def sign_document(doc: dict) -> dict:
+    body = {k: v for k, v in doc.items() if k != "signature"}
+    digest = hashlib.sha256(canonical(body).encode("utf-8")).hexdigest()
+    doc["signature"] = {"alg": "Ed25519", "digest": digest, "value": ledger.sign(digest),
+                        "public_key": ledger.PUBLIC_HEX, "fingerprint": ledger.FINGERPRINT,
+                        "rule": "Ed25519 over the SHA-256 hex digest of the canonical JSON without this field"}
+    return doc
+
+
+def document_signature_ok(doc: dict) -> bool:
+    sig = doc.get("signature") or {}
+    body = {k: v for k, v in doc.items() if k != "signature"}
+    digest = hashlib.sha256(canonical(body).encode("utf-8")).hexdigest()
+    return sig.get("digest") == digest and ledger.check(digest, sig.get("value") or "")
+
+
+def issuer_did(request: Request) -> str:
+    public = os.environ.get("PUBLIC_URL", "").strip().rstrip("/")
+    host = public.split("://", 1)[-1].split("/")[0] if public else request.url.netloc
+    return "did:web:" + host.replace(":", "%3A")
+
+
+def _issuer(request):
+    return {"name": "ResearchVault AI", "did": issuer_did(request), "public_key": ledger.PUBLIC_HEX,
+            "fingerprint": ledger.FINGERPRINT}
+
+
+def trust_report(pid, request):
+    p = get_project(pid)
+    who = lambda uid: name_for(uid, None, p)   # the same names for every reader: aliases until names are revealed
+    versions = []
+    for c in rows("SELECT version, created_at FROM charters WHERE project_id=? ORDER BY version", (pid,)):
+        acc = rows("SELECT user_id, engagement_ack, created_at FROM acceptances WHERE project_id=? AND version=? ORDER BY id",
+                   (pid, c["version"]))
+        versions.append({"version": c["version"], "published": c["created_at"],
+                         "accepted_by": [{"name": who(a["user_id"]), "at": a["created_at"],
+                                          "engagement_acknowledged": bool(a["engagement_ack"])} for a in acc]})
+    members = rows("SELECT * FROM members WHERE project_id=? AND status IN ('selected','exited') ORDER BY kind DESC, alias", (pid,))
+    milestones = []
+    for m in rows("SELECT id FROM milestones WHERE project_id=? ORDER BY seq", (pid,)):
+        m = get_milestone(m["id"])
+        milestones.append({"seq": m["seq"], "title": m["title"], "amount": m["amount"], "status": m["status"],
+                           "escrow": m["escrow"], "targets": m["targets"], "results": m.get("metrics") or {},
+                           "outcome": m.get("outcome"), "review_weights": {who(int(k)): v for k, v in (J(m["weights"], {}) or {}).items()}})
+    contribs = [{"milestone": c["milestone_id"], "by": who(c["owner_id"]), "title": c["title"], "content_sha256": c["file_hash"],
+                 "human_pct": c["human_pct"], "ai_pct": c["ai_pct"], "ai_level": c.get("ai_level"),
+                 "similarity": c["similarity"], "similarity_status": c["sim_status"], "ledger_entry": c["ledger_seq"],
+                 "at": c["created_at"]}
+                for c in rows("SELECT * FROM contributions WHERE project_id=? ORDER BY id", (pid,))]
+    pays = [{"milestone": x["milestone_id"], "to": who(x["user_id"]) if x["user_id"] else x["label"], "label": x["label"],
+             "amount": x["amount"], "explanation": x["explanation"], "at": x["created_at"]}
+            for x in rows("SELECT * FROM payouts WHERE project_id=? ORDER BY id", (pid,))]
+    disputes = [{"milestone": d["milestone_id"], "kind": d.get("kind"), "status": d["status"], "decided_pct": d["pct"],
+                 "note": d["note"], "at": d["created_at"]}
+                for d in rows("SELECT * FROM disputes WHERE project_id=? ORDER BY id", (pid,))]
+    v = ledger.verify(pid)
+    head = row("SELECT seq, hash FROM ledger WHERE project_id=? ORDER BY seq DESC LIMIT 1", (pid,)) or {"seq": 0, "hash": ledger.GENESIS}
+    doc = {"format": "researchvault-trust-report-v1", "issued_at": now(), "issuer": _issuer(request),
+           "project": {"id": pid, "title": p["title"], "summary": p["summary"], "brief_hash": p["brief_hash"],
+                       "engagement_model": p["model"], "budget": p["budget"], "status": p["status"],
+                       "sponsor": user_by_id(p["sponsor_id"])["name"]},
+           "charter_versions": versions,
+           "team": [{"name": who(m["user_id"]), "role": m["kind"], "status": m["status"]} for m in members],
+           "milestones": milestones, "contributions": contribs, "payouts": pays, "disputes": disputes,
+           "ledger": {"ok": v["ok"], "entries": v.get("count"), "head_seq": head["seq"], "head_hash": head["hash"],
+                      "message": v["message"]},
+           "how_to_check": "python tools/verify_record.py <this file> --public-key <key from a source you trust>"}
+    return sign_document(doc)
+
+
+def _report_access(pid, u):
+    p = get_project(pid)
+    require(gate(p, u, "private"), "Only the project's sponsor, team and the admin can download its trust report.")
+    return p
+
+
+@app.get("/api/projects/{pid}/trust-report")
+def get_trust_report(pid: int, request: Request, u=Depends(current_user)):
+    """Everything that happened in a project, signed: charter acceptances, team, targets and results, every
+    contribution's hash and AI share, review weights, payouts with explanations, disputes, ledger check.
+    Never the confidential brief (only its hash)."""
+    _report_access(pid, u)
+    doc = trust_report(pid, request)
+    log(pid, "TRUST_REPORT_ISSUED", u["id"], f"Signed trust report issued to {{u:{u['id']}}} (ledger head #{doc['ledger']['head_seq']})",
+        public=False)
+    return doc
+
+
+@app.get("/api/projects/{pid}/trust-report.pdf")
+def get_trust_report_pdf(pid: int, request: Request, u=Depends(current_user)):
+    p = _report_access(pid, u)
+    d = trust_report(pid, request)
+    lines = [f"Project: {p['title']}", f"Sponsor: {d['project']['sponsor']}  ·  Model: {p['model']}  ·  Budget: {rewards.inr(p['budget'])}",
+             f"Confidential brief: sealed (SHA-256 {p['brief_hash'][:16]}…)", "",
+             f"Ledger: {d['ledger']['message']}", f"Ledger head: entry #{d['ledger']['head_seq']}, hash {d['ledger']['head_hash'][:24]}…", "",
+             "CHARTER"]
+    for c in d["charter_versions"]:
+        lines.append(f"  Version {c['version']} ({c['published']}): accepted by " + (", ".join(a["name"] for a in c["accepted_by"]) or "nobody yet"))
+    lines += ["", "TEAM"] + [f"  {t['name']} ({t['role']}, {t['status']})" for t in d["team"]] + ["", "MILESTONES"]
+    for m in d["milestones"]:
+        lines.append(f"  {m['seq']}. {m['title']}: {m['status']}, {rewards.inr(m['amount'])}")
+        for k, val in (m["results"] or {}).items():
+            lines.append(f"       {k}: {val}")
+    lines += ["", "CONTRIBUTIONS"] + [f"  #{c['ledger_entry']} {c['by']}: {c['title']} (human {c['human_pct']}%, AI {c['ai_pct']}%, "
+                                      f"similarity {round((c['similarity'] or 0) * 100)}%)" for c in d["contributions"]]
+    lines += ["", "PAYOUTS"] + [f"  {x['to']}: {rewards.inr(x['amount'])} ({x['explanation']})" for x in d["payouts"]]
+    if d["disputes"]:
+        lines += ["", "DISPUTES"] + [f"  {x['kind']}: {x['status']}" + (f", decided {x['decided_pct']}%" if x["decided_pct"] is not None else "")
+                                     for x in d["disputes"]]
+    lines += ["", "HOW TO CHECK THIS REPORT", "  Download the JSON version and run tools/verify_record.py with the public key.",
+              f"  Signature (Ed25519, key {ledger.FINGERPRINT}): {d['signature']['value'][:48]}…", f"  Digest: {d['signature']['digest']}"]
+    pdf = pdfgen.make_pdf(f"Trust report · {p['title'][:60]}", lines, "SIGNED TRUST REPORT",
+                          f"ResearchVault AI · issued {d['issued_at']} · key {ledger.FINGERPRINT}", d["signature"]["digest"],
+                          "Trust report " + d["signature"]["digest"])
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="trust-report-project-{pid}.pdf"'})
+
+
+# ---------- portable credentials: W3C Verifiable Credentials 2.0, secured as a JWT (vc+jwt, EdDSA) ----------
+def credential_revoked(c) -> bool:
+    return bool(row("SELECT id FROM credits WHERE user_id=? AND milestone_id=? AND status='revoked'", (c["user_id"], c["milestone_id"])))
+
+
+def _credential(cred_hash):
+    c = row("SELECT * FROM credentials WHERE cred_hash=?", (cred_hash,))
+    require(c, "No credential with this code exists.", 404)
+    return c
+
+
+@app.get("/api/credentials/{cred_hash}/vc", response_class=PlainTextResponse)
+def credential_vc(cred_hash: str, request: Request):
+    c = _credential(cred_hash)
+    u = user_by_id(c["user_id"])
+    did = issuer_did(request)
+    base = str(request.base_url).rstrip("/")
+    vc = {"@context": ["https://www.w3.org/ns/credentials/v2"],
+          "type": ["VerifiableCredential", "ResearchContributionCredential"],
+          "id": f"urn:researchvault:credential:{cred_hash}", "issuer": {"id": did, "name": "ResearchVault AI"},
+          "validFrom": c["issued_at"].replace(" ", "T") + "+05:30",
+          "credentialSubject": {"id": f"urn:researchvault:person:{u['id']}", "name": u["name"], "role": c["role"],
+                                "project": c["title"], "contribution": c["contribution"], "aiShare": c["ai_share"],
+                                "reviewer": c["reviewer"], "ledgerEntry": c["ledger_seq"], "credentialCode": cred_hash},
+          "credentialStatus": {"id": f"{base}/api/credentials/{cred_hash}/status", "type": "ResearchVaultStatus"}}
+    token = _jwt.encode(vc, ledger._PRIVATE, algorithm="EdDSA", headers={"typ": "vc+jwt", "kid": did + "#key-1"})
+    return PlainTextResponse(token, headers={"Content-Disposition": f'attachment; filename="credential-{cred_hash[:12]}.jwt"'})
+
+
+@app.get("/api/credentials/{cred_hash}/status")
+def credential_status_public(cred_hash: str):
+    c = _credential(cred_hash)
+    st = credential_status(dict(c))
+    return {"credentialCode": cred_hash, "revoked": credential_revoked(c), "verified": st["verified"], "message": st["message"]}
+
+
+@app.get("/.well-known/did.json")
+def did_document(request: Request):
+    did = issuer_did(request)
+    x = _b64r.urlsafe_b64encode(ledger.PUBLIC_RAW).decode().rstrip("=")
+    return {"@context": ["https://www.w3.org/ns/did/v1"], "id": did,
+            "verificationMethod": [{"id": did + "#key-1", "type": "JsonWebKey2020", "controller": did,
+                                    "publicKeyJwk": {"kty": "OKP", "crv": "Ed25519", "x": x}}],
+            "assertionMethod": [did + "#key-1"]}
+
+
+# ---------- daily signed checkpoints ----------
+def _checkpoint_doc(day, request):
+    items = [{"project_id": r["project_id"], "seq": r["seq"], "head_hash": r["hash"]}
+             for r in rows("SELECT l.project_id, l.seq, l.hash FROM ledger l JOIN (SELECT project_id, MAX(seq) s FROM ledger GROUP BY project_id) t "
+                           "ON l.project_id=t.project_id AND l.seq=t.s ORDER BY l.project_id")]
+    return sign_document({"format": "researchvault-checkpoint-v1", "day": day, "issued_at": now(), "issuer": _issuer(request),
+                          "items": items,
+                          "meaning": "Each item is the newest ledger entry of a project on this day. Save it: if history is ever "
+                                     "rewritten, the entry at that number will no longer have this hash."})
+
+
+@app.get("/api/checkpoints/today")
+@atomic
+def checkpoint_today(request: Request):
+    day = now()[:10]
+    cp = row("SELECT * FROM checkpoints WHERE day=?", (day,))
+    if not cp:
+        doc = _checkpoint_doc(day, request)
+        run("INSERT INTO checkpoints (day, body, signature, created_at) VALUES (?,?,?,?)",
+            (day, canonical({k: v for k, v in doc.items() if k != "signature"}), json.dumps(doc["signature"]), now()))
+        log(0, "CHECKPOINT_PUBLISHED", "system", f"Daily checkpoint for {day}: {len(doc['items'])} ledgers, signed", public=True)
+        return doc
+    return {**json.loads(cp["body"]), "signature": json.loads(cp["signature"])}
+
+
+@app.get("/api/checkpoints")
+def list_checkpoints(request: Request):
+    checkpoint_today(request)
+    return [{**json.loads(c["body"]), "signature": json.loads(c["signature"])}
+            for c in rows("SELECT * FROM checkpoints ORDER BY day DESC LIMIT 30")]
+
+
+# ---------- check any file ----------
+class VerifyFileIn(BaseModel):
+    content: str = Field(max_length=5_000_000)
+
+
+def check_record(content: str) -> dict:
+    """Shared by the API and tools/verify_record.py logic: what is this file, and does it still hold?"""
+    text = (content or "").strip()
+    reasons = []
+    if text.count(".") == 2 and not text.startswith("{"):
+        try:
+            vc = _jwt.decode(text, ledger.PUBLIC, algorithms=["EdDSA"])
+        except Exception:
+            return {"valid": False, "type": "credential", "reasons": ["The signature does not match ResearchVault's public key: the credential was changed or not issued here."]}
+        code = (vc.get("credentialSubject") or {}).get("credentialCode")
+        c = row("SELECT * FROM credentials WHERE cred_hash=?", (code,)) if code else None
+        if not c:
+            return {"valid": False, "type": "credential", "reasons": ["Signed by ResearchVault, but this credential is no longer on record."]}
+        revoked = credential_revoked(c)
+        st = credential_status(dict(c))
+        if revoked:
+            reasons.append("Signature valid, but the credit behind this credential was revoked after a challenge.")
+        if not st["verified"]:
+            reasons.append("Signature valid, but the project ledger does not verify right now: " + st["message"])
+        return {"valid": not reasons, "type": "credential", "reasons": reasons or ["Signature valid, issued by ResearchVault, not revoked."],
+                "details": {"name": vc["credentialSubject"].get("name"), "project": vc["credentialSubject"].get("project"),
+                            "role": vc["credentialSubject"].get("role")}}
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return {"valid": False, "type": "unknown", "reasons": ["Not a ResearchVault trust report, checkpoint or credential."]}
+    fmt = doc.get("format") if isinstance(doc, dict) else None
+    if fmt not in ("researchvault-trust-report-v1", "researchvault-checkpoint-v1"):
+        return {"valid": False, "type": "unknown", "reasons": ["Not a ResearchVault trust report, checkpoint or credential."]}
+    kind = "trust-report" if fmt.startswith("researchvault-trust") else "checkpoint"
+    if not document_signature_ok(doc):
+        return {"valid": False, "type": kind, "reasons": ["The signature does not match: something in this file was changed after it was issued."]}
+    items = [{"project_id": doc["project"]["id"], "seq": doc["ledger"]["head_seq"], "head_hash": doc["ledger"]["head_hash"]}] \
+        if kind == "trust-report" else doc.get("items", [])
+    for it in items:
+        now_hash = ledger.entry_hash(it["project_id"], it["seq"]) if it["seq"] else ledger.GENESIS
+        if now_hash != it["head_hash"]:
+            reasons.append(f"Project {it['project_id']}: ledger entry #{it['seq']} has changed since this file was issued, so its history was rewritten.")
+        elif it["seq"] and not ledger.verify(it["project_id"])["ok"]:
+            reasons.append(f"Project {it['project_id']}: the ledger does not verify right now.")
+    return {"valid": not reasons, "type": kind,
+            "reasons": reasons or ["Signature valid, and the ledger history it describes is unchanged."]}
+
+
+@app.post("/api/verify-file")
+def verify_file(body: VerifyFileIn):
+    return check_record(body.content)
+
+
+# ======================================================================
+# Fairness fixes for problems people report on other platforms:
+# hidden fees, unpaid work on scope changes, unequal effort in teams, fake offers.
+# ======================================================================
+def quote_lines(amount, terms, has_expert=True):
+    """The split of a sprint's amount by role, before anyone is paid."""
+    rules = terms.get("split", {})
+    fee = amount * rules.get("platform", 10) / 100
+    ai = amount * rules.get("ai_reserve", 5) / 100
+    rest = amount - fee - ai
+    expert = rest * rules.get("expert", 30) / 100 if has_expert else 0
+    lines = [
+        {"label": "Platform fee", "amount": round(fee), "explanation": f"{rules.get('platform', 10)}% of {rewards.inr(amount)}"},
+        {"label": "AI compute reserve", "amount": round(ai),
+         "explanation": f"{rules.get('ai_reserve', 5)}% of {rewards.inr(amount)}; pays for agent runs, AI does not earn"},
+    ]
+    if has_expert:
+        lines.append({"label": "Expert lead", "amount": math.floor(expert),
+                      "explanation": f"{rules.get('expert', 30)}% role share of {rewards.inr(rest)}"})
+    pool = amount - sum(x["amount"] for x in lines)
+    lines.append({"label": "Student pool", "amount": pool,
+                  "explanation": f"{rules.get('equal', 40)}% shared equally by contributing students, the rest by the expert's blind review weights"})
+    return lines
+
+
+@app.get("/api/milestones/{mid}/quote")
+def sprint_quote(mid: int, u=Depends(current_user)):
+    m = get_milestone(mid)
+    p = get_project(m["project_id"])
+    require(u["role"] == "admin" or u["id"] == p["sponsor_id"] or on_team(p["id"], u["id"]),
+            "The price breakdown is private to the project.")
+    terms = charter(p["id"])["terms"]
+    paid = terms["engagement"] in PAID_MODELS
+    amount = m["amount"] if paid else 0
+    has_expert = any(t["kind"] == "expert" for t in team(p["id"])) or not team(p["id"])
+    return {"sprint": m["title"], "amount": amount, "paid": paid,
+            "lines": quote_lines(amount, terms, has_expert) if paid else [],
+            "kill_fee_pct": terms.get("kill_fee_pct", 50),
+            "acceptance_window_hours": terms.get("acceptance_window_hours", 72),
+            "note": "Nothing else is charged to students or experts." if paid else
+                    "This project is unpaid: no money is locked and nobody is charged."}
+
+
+class CancelIn(BaseModel):
+    reason: str = Field(min_length=10, max_length=500)
+
+
+@app.post("/api/milestones/{mid}/cancel")
+@atomic
+def cancel_sprint(mid: int, body: CancelIn, u=Depends(current_user)):
+    m = get_milestone(mid)
+    p = get_project(m["project_id"])
+    pid = p["id"]
+    require(u["id"] == p["sponsor_id"], "Only the sponsor can cancel a sprint.")
+    require(m["status"] in ("in_progress", "submitted"),
+            "Only a running or submitted sprint can be cancelled." if m["status"] != "disputed"
+            else "This sprint is in dispute; the admin decides it.", 409)
+    freeze_if_broken(pid)
+    terms = charter(pid)["terms"]
+    funded = terms["engagement"] in PAID_MODELS and m["escrow"] == "locked"
+    contributors = [r["owner_id"] for r in rows("SELECT DISTINCT owner_id FROM contributions WHERE milestone_id=?", (mid,))]
+    students = [s["user_id"] for s in sprint_students(pid, mid) if s["user_id"] in contributors]
+    pct = terms.get("kill_fee_pct", 50)
+    fee = m["amount"] * pct // 100 if funded and students else 0
+    log(pid, "SPRINT_CANCELLED", u["id"], f"{m['title']} cancelled by the sponsor: {body.reason.strip()}", public=True, milestone=mid)
+    if fee:
+        experts = [x["user_id"] for x in team(pid) if x["kind"] == "expert"]
+        for ln in rewards.split(fee, terms.get("split", {}), experts, {s: 1 / len(students) for s in students}):
+            if ln["user_id"]:
+                ln["explanation"] = f"Kill fee ({pct}% of {rewards.inr(m['amount'])}): " + ln["explanation"].replace(
+                    " by blind review weight", " shared equally (no review)")
+            run("INSERT INTO payouts (project_id,milestone_id,user_id,label,amount,explanation,created_at) VALUES (?,?,?,?,?,?,?)",
+                (pid, mid, ln["user_id"], ln["label"], ln["amount"], ln["explanation"], now()))
+            who = f"{{u:{ln['user_id']}}}" if ln["user_id"] else ln["label"]
+            log(pid, "PAYOUT", "system", f"{who} paid {rewards.inr(ln['amount'])} (kill fee: {ln['explanation']})",
+                milestone=mid, amount=ln["amount"], user_id=ln["user_id"])
+    refund = m["amount"] - fee if funded else 0
+    if funded:
+        run("UPDATE milestones SET escrow=? WHERE id=?", ("released" if fee else "refunded", mid))
+        log(pid, "ESCROW_REFUNDED", "system", f"{rewards.inr(refund)} returned to the sponsor after cancelling {m['title']}",
+            public=True, milestone=mid, amount=refund)
+    run("UPDATE milestones SET status='cancelled', decision=? WHERE id=?",
+        (dumps({"mode": "cancelled", "at": now(), "kill_fee": fee, "refunded": refund, "reason": body.reason.strip()}), mid))
+    if students:
+        log(pid, "WORK_RETURNED", "system", f"Work submitted in {m['title']} stays with its authors: the sponsor gets no deliverable "
+            "or licence for a cancelled sprint.", public=True, milestone=mid)
+    return {"kill_fee": fee, "refunded": refund, "paid_people": len(students)}
+
+
+class PeerIn(BaseModel):
+    shares: Dict[int, Percent]
+
+
+@app.post("/api/milestones/{mid}/peer-ratings")
+@atomic
+def rate_peers(mid: int, body: PeerIn, u=Depends(current_user)):
+    m = get_milestone(mid)
+    p = get_project(m["project_id"])
+    students = [s["user_id"] for s in sprint_students(p["id"], mid)]
+    require(u["id"] in students and has_accepted(p["id"], u["id"]), "Only this sprint's students can rate teammates.")
+    require(m["status"] in ("in_progress", "submitted") and not m["weights"],
+            "Peer ratings close once the expert has reviewed the sprint.", 409)
+    others = set(students) - {u["id"]}
+    require(set(body.shares) == others, "Give a share to every teammate on this sprint, and none to yourself.", 400)
+    total = sum(body.shares.values())
+    require(abs(total - 100) <= 1, f"Shares must add up to 100% (now {round(total)}%).", 400)
+    run("DELETE FROM peer_ratings WHERE milestone_id=? AND rater_id=?", (mid, u["id"]))
+    run("INSERT INTO peer_ratings (milestone_id,rater_id,shares,created_at) VALUES (?,?,?,?)",
+        (mid, u["id"], dumps({str(k): v for k, v in body.shares.items()}), now()))
+    log(p["id"], "PEER_RATED", u["id"], f"{{u:{u['id']}}} rated teammates' share of {m['title']} (values private to the expert)",
+        milestone=mid)
+    return {"ok": True}
+
+
+@app.get("/api/milestones/{mid}/peer-ratings")
+def peer_summary(mid: int, u=Depends(current_user)):
+    """The expert sees averages only, never who said what, so students can be honest."""
+    m = get_milestone(mid)
+    p = get_project(m["project_id"])
+    students = [s["user_id"] for s in sprint_students(p["id"], mid)]
+    got = rows("SELECT * FROM peer_ratings WHERE milestone_id=?", (mid,))
+    raters = {g["rater_id"] for g in got}
+    if u["id"] in students:
+        return {"submitted": u["id"] in raters, "missing_count": len(set(students) - raters)}
+    mem = membership(p["id"], u["id"])
+    require(u["role"] == "admin" or (mem and mem["status"] == "selected" and mem["kind"] == "expert"),
+            "Peer ratings are shown only to the expert lead.")
+    received = {s: [] for s in students}
+    for g in got:
+        for k, v in J(g["shares"], {}).items():
+            if int(k) in received:
+                received[int(k)].append(v)
+    out, flags = [], []
+    for s in students:
+        vals = received[s]
+        avg = round(sum(vals) / len(vals)) if vals else None
+        out.append({"user_id": s, "name": name_for(s, u, p), "average_share": avg, "raters": len(vals)})
+        fair = 100 / max(len(students) - 1, 1)
+        if avg is not None and len(vals) >= 2 and avg <= fair / 2:
+            flags.append(f"Teammates report a small share for {name_for(s, u, p)} ({avg}% against an even {round(fair)}%). "
+                         "Check the evidence before weighting.")
+    return {"students": out, "missing": [name_for(s, u, p) for s in students if s not in raters], "flags": flags,
+            "note": "Advisory only: the expert's blind review decides the weights."}
+
+
+@app.get("/api/public/offers/{pid}")
+def offer_check(pid: int):
+    """Anyone can check an offer before joining: is the sponsor verified, is money really locked, is the record intact."""
+    rules = ["ResearchVault never asks students or experts to pay a fee, deposit or 'training charge' to join.",
+             "Payment comes only from escrow locked by the sponsor before a sprint starts.",
+             "Talk and share files only inside ResearchVault; off-platform payment requests are a warning sign."]
+    p = row("SELECT * FROM projects WHERE id=?", (pid,))
+    if not p:
+        return {"exists": False, "rules": rules,
+                "warnings": ["No project with this number exists on ResearchVault. Treat the offer as fake."]}
+    s = user_by_id(p["sponsor_id"]) or {}
+    terms = charter(pid)["terms"]
+    paid = terms["engagement"] in PAID_MODELS
+    ms = rows("SELECT amount, escrow, status FROM milestones WHERE project_id=?", (pid,))
+    locked = sum(m["amount"] for m in ms if m["escrow"] == "locked")
+    released = row("SELECT COALESCE(SUM(amount),0) n FROM payouts WHERE project_id=? AND user_id IS NOT NULL", (pid,))["n"]
+    chain = ledger.verify(pid)
+    warnings = []
+    if not s.get("verified"):
+        warnings.append("The sponsor's identity is not verified yet.")
+    if paid and not locked and not released:
+        warnings.append("No money is locked in escrow yet. Do not start paid work until the sprint shows as funded.")
+    if not chain.get("ok"):
+        warnings.append("This project's record failed its integrity check.")
+    return {"exists": True, "project_id": pid, "title": p["title"], "status": p["status"],
+            "sponsor": s.get("name"), "sponsor_org": s.get("org"), "sponsor_verified": bool(s.get("verified")),
+            "engagement": MODEL_NAMES.get(terms["engagement"], terms["engagement"]), "budget": terms.get("budget", 0),
+            "escrow_locked": locked, "paid_to_team": released, "sprints": len(ms),
+            "charter_version": charter(pid)["version"], "kill_fee_pct": terms.get("kill_fee_pct", 50) if paid else 0,
+            "team_size": len(team(pid)), "ledger_ok": bool(chain.get("ok")), "created_at": p["created_at"],
+            "warnings": warnings, "rules": rules}
 
 
 # ======================================================================

@@ -16,7 +16,7 @@ This project uses **ECC (Everything Claude Code)** by Affaan Mustafa (MIT, githu
 ```bash
 # backend (from backend/)
 pip install -r requirements-dev.txt
-python -m pytest -q --cov=. --cov-fail-under=80   # 106 tests, about 50 s
+python -m pytest -q --cov=. --cov-fail-under=80   # 151 tests, about 75 s
 python -m pyflakes *.py tests/*.py ../tools/*.py
 DEMO_MODE=1 uvicorn main:app --port 8000
 
@@ -57,6 +57,11 @@ CI (`.github/workflows/ci.yml`) runs all of the above on every push.
 7. **Demo mode is opt-in** (`DEMO_MODE=1`). Outside it, no account keeps the demo password and every
    `/api/demo/*` and `/api/stress/*` route, the no-password `/api/login` and the `/api/users` list return 403.
 8. **Bounded inputs.** Use the `Rupees`, `Percent`, `Score` and `WindowHours` types for numbers from users.
+9. **Links are secrets.** Invite and password tokens are stored only as hashes and never written to the ledger.
+10. **Signed records stay checkable offline.** Trust reports and checkpoints sign the SHA-256 of canonical JSON;
+    credentials are EdDSA `vc+jwt`. `tools/verify_record.py` must keep passing (`tests/test_record.py`).
+11. **Fairness rules** (`tests/test_fairness.py`): cancelling after submitted work pays the kill fee; individual peer
+    ratings are never shown to anyone or written to the ledger; nobody is ever charged to join.
 
 ## Layout
 

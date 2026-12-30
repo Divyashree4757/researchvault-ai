@@ -158,6 +158,30 @@ reset). Each needs the right role (sponsor or admin) even in demo mode.
 
 All people, money and data are synthetic.
 
+## Pilot readiness, verifiable records and fairness fixes
+
+**Pilot readiness.** Admins and sponsors create single-use invite links (`#/join/...`); the invite decides the role, can be
+locked to one email and expires. `INVITE_ONLY=1` turns off open sign-up. Admins issue password links (`#/reset/...`); a new
+password ends every old session. A fresh non-demo database starts empty with one admin and prints a setup link. The Admin page
+shows pilot numbers by week (active users, contributions, accepted sprints, money released).
+
+**Verifiable Research Record.** Every project can export a signed trust report (JSON and PDF) covering the charter versions,
+team, results, contribution hashes, payouts, disputes and ledger head; the confidential brief is never included, only its hash.
+Credentials download as W3C Verifiable Credentials 2.0 (`vc+jwt`, EdDSA) with a `did:web` issuer
+(`/.well-known/did.json`) and a revocation status URL. A signed daily checkpoint lists every project's ledger head. The public
+**Check a record** page (`#/check`) and `tools/verify_record.py` (offline, needs only the public key) verify any of these files.
+The ledger is tamper-evident, not tamper-proof: a saved checkpoint or report exposes a later rewrite.
+
+**Fixes for problems people report on other platforms**
+
+| Problem people report elsewhere | What ResearchVault does |
+| --- | --- |
+| Fees found out only at payout | "Where the money goes" breakdown for every sprint, visible to sponsor and team before escrow is locked |
+| Work thrown away when a sponsor changes scope | Cancelling a sprint after work was submitted pays a 50% kill fee from escrow; the work stays with its authors. A sponsor cannot switch a project to unpaid to pull back money for submitted work |
+| Unequal effort in student teams | Students split 100 points between teammates; the expert sees averages only (never who gave what) and a flag for anyone rated far below an even share. Advisory: the blind review still decides |
+| Fake internship and research offers | Public offer check by project number or invite link: verified sponsor, money actually in escrow, record intact, and a reminder that ResearchVault never charges students to join |
+| Authorship disputes | Already covered: the charter fixes authorship order before work starts and every member must accept it |
+
 ## Production readiness and roadmap
 
 This is a working prototype, not a commercial product. Passing tests does not make it ready for real customers or real money.
@@ -192,7 +216,7 @@ cd backend && pip install -r requirements-dev.txt && python -m pytest -q --cov=.
 cd frontend && npm run lint
 ```
 
-106 backend tests (unit, API, security, corner cases, the 9 stress-test attacks), 81% line coverage of the backend. GitHub Actions
+151 backend tests (unit, API, security, corner cases, the 9 stress-test attacks, pilot, verifiable records and fairness), 83% line coverage of the backend. GitHub Actions
 (`.github/workflows/ci.yml`) runs the tests, Python lint, ESLint and the production build on every push.
 
 ## AI tools used

@@ -3,7 +3,7 @@ import {
   ShieldCheck, ShieldAlert, Check, X, Play, Pause, FileText, Bot, ScanSearch, Flag, Scale, BadgeCheck,
   IndianRupee, Award, Swords, FlaskConical, History, Network, ListChecks, RotateCcw,
 } from 'lucide-react'
-import { api, inr } from '../../api.js'
+import { api, inr, download } from '../../api.js'
 import { useApp, Btn, Pill, Alert, Locked } from '../../ui.jsx'
 
 const VIEWS = [['evidence', 'Prove this project', ListChecks], ['time', 'Time Machine', History], ['graph', 'Proof Graph', Network],
@@ -13,7 +13,14 @@ const SeqChips = ({ pid, seqs }) => (
   <span className="seqs">{(seqs || []).filter(s => s != null).map(s => <a key={s} className="seq-chip" href={`#/projects/${pid}/ledger`} title="Open the ledger">#{s}</a>)}</span>
 )
 
+function saveJson(obj, name) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(obj, null, 2)], { type: 'application/json' }))
+  const a = document.createElement('a'); a.href = url; a.download = name; a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
+}
+
 export default function Proof({ p, me }) {
+  const { toast } = useApp()
   const [view, setView] = useState('evidence')
   if (!me.can_private) return <Locked title="Proof is private to the project">The sponsor, the selected team and the admin can open the evidence for this project.</Locked>
   return (
@@ -21,6 +28,10 @@ export default function Proof({ p, me }) {
       <div className="card row between" style={{ gap: 12 }}>
         <div><h3 style={{ margin: 0 }}>Proof behind the work</h3>
           <span className="small muted">Every answer on this tab is computed from the hash-chained ledger, not typed in by anyone.</span></div>
+        <div className="row" style={{ gap: 6 }}>
+          <Btn kind="small" onClick={() => download(`/projects/${p.id}/trust-report.pdf`, 'trust-report.pdf').catch(e => toast(e.message, true))}>Trust report (PDF)</Btn>
+          <Btn kind="small" onClick={() => api(`/projects/${p.id}/trust-report`).then(r => saveJson(r, `trust-report-project-${p.id}.json`)).catch(e => toast(e.message, true))}>Signed JSON</Btn>
+        </div>
         <div className="seg proof-seg" role="group" aria-label="Proof views">
           {VIEWS.map(([k, l, Icon]) => <button key={k} aria-pressed={view === k} onClick={() => setView(k)}><Icon size={14} />{l}</button>)}
         </div>

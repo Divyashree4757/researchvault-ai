@@ -1,10 +1,10 @@
 import React, { useEffect, useState } from 'react'
-import { Lock, Unlock, Wallet, Send, Gavel, Clock, FileCheck2, BadgeIndianRupee, IdCard, Award, RotateCcw, Scale, Check, X, FlaskConical, Undo2, Download } from 'lucide-react'
+import { Ban, Users, ReceiptText, Lock, Unlock, Wallet, Send, Gavel, Clock, FileCheck2, BadgeIndianRupee, IdCard, Award, RotateCcw, Scale, Check, X, FlaskConical, Undo2, Download } from 'lucide-react'
 import { api, inr, isPaid, MODEL_NAME, download } from '../../api.js'
 import { useApp, Btn, Pill, useAction, Alert, Locked, Why } from '../../ui.jsx'
 
 const STATUS = { planned: ['Not started', ''], in_progress: ['In progress', 'warn'], submitted: ['Submitted for review', 'warn'],
-  accepted: ['Accepted', 'ok'], rejected: ['Rejected', 'bad'], disputed: ['In dispute', 'bad'] }
+  accepted: ['Accepted', 'ok'], rejected: ['Rejected', 'bad'], disputed: ['In dispute', 'bad'], cancelled: ['Cancelled', ''] }
 const ESCROW = { none: null, locked: ['Escrow locked', 'gold', Lock], released: ['Escrow released', 'ok', Unlock], refunded: ['Escrow refunded', '', Undo2] }
 const DOC_TARGET = 'Documented method and results (a negative result counts)'
 const DEMO_RESULTS = ['87.4%', '1.6 s', '₹4,800 phone', 'Yes', '83.1%']
@@ -32,7 +32,7 @@ function Milestone({ m, p, me, work, dispute }) {
   const funded = m.escrow === 'released' || m.escrow === 'locked' || (isPaid(p.model) && m.status !== 'accepted' && m.escrow !== 'refunded')
   const [st, tone] = STATUS[m.status] || [m.status, '']
   const esc = ESCROW[m.escrow] || null
-  const prevOk = m.seq === 1 || p.milestones.find(x => x.seq === m.seq - 1)?.status === 'accepted'
+  const prevOk = m.seq === 1 || ['accepted', 'cancelled'].includes(p.milestones.find(x => x.seq === m.seq - 1)?.status)
   const contribs = (work?.contributions || []).filter(c => c.milestone_id === m.id)
   return (
     <section className="card stack" style={{ gap: 14 }}>
@@ -48,6 +48,7 @@ function Milestone({ m, p, me, work, dispute }) {
       </div>
       <div className="row">{m.targets.map(t => <Pill key={t}>{t}{m.metrics?.[t] ? ` → ${m.metrics[t]}` : ''}</Pill>)}</div>
 
+      {m.status === 'planned' && funded && (me.is_sponsor || me.can_private) && <PriceBreakdown m={m} />}
       {m.status === 'planned' && (me.is_sponsor
         ? <div className="row"><Btn kind="gold" icon={funded ? Wallet : Send} busy={busy} as="sponsor" disabled={!p.all_accepted || !prevOk}
             onClick={() => run(() => api(`/milestones/${m.id}/start`, { method: 'POST' }), funded ? `${inr(m.amount)} locked in escrow. The sprint can start.` : 'Sprint started')}>
@@ -68,6 +69,10 @@ function Milestone({ m, p, me, work, dispute }) {
       {m.status === 'rejected' && <Rejected m={m} me={me} run={run} busy={busy} />}
       {m.status === 'disputed' && <Disputed m={m} me={me} dispute={dispute} run={run} busy={busy} />}
       {m.status === 'accepted' && <FairSwap m={m} p={p} me={me} funded={funded} contribs={contribs} />}
+      {['in_progress', 'submitted'].includes(m.status) && me.kind === 'student' && me.can_act && !Object.keys(m.weights || {}).length && <PeerRating m={m} p={p} me={me} contribs={contribs} />}
+      {['in_progress', 'submitted'].includes(m.status) && me.is_sponsor && !Object.keys(m.weights || {}).length && <CancelSprint m={m} p={p} funded={funded} run={run} busy={busy} />}
+      {m.status === 'cancelled' && <Alert tone="info" icon={Ban} title="Sprint cancelled by the sponsor">
+        {m.decision?.reason ? `Reason: ${m.decision.reason.replace(/[.\s]+$/, '')}. ` : ''}{m.decision?.kill_fee ? `${inr(m.decision.kill_fee)} kill fee paid to the team for work already done; ${inr(m.decision.refunded)} refunded. ` : m.decision?.refunded ? `${inr(m.decision.refunded)} refunded; no work had been submitted. ` : ''}Work submitted in this sprint stays with its authors.</Alert>}
     </section>
   )
 }
@@ -167,6 +172,7 @@ function Submitted({ m, p, me, contribs, run, busy }) {
           ) : reviewed ? (
             <div className="tbl"><table><tbody>{students.map(s => <tr key={s.user_id}><td>{s.name}</td><td className="num">{m.weights[s.user_id] ?? 0}%</td><td className="num">{m.scores?.[s.user_id] ?? '–'}/10</td></tr>)}</tbody></table></div>
           ) : <p className="muted small" style={{ margin: 0 }}>The expert reviews each submission by alias, without names or colleges.</p>}
+          {isExpert && !reviewed && <PeerSummary m={m} />}
         </div>
         {me.is_sponsor && (
           <div className="card stack">
@@ -298,4 +304,84 @@ function FileBtn({ m, label }) {
     try { const r = await download(`/milestones/${m.id}/deliverable.pdf`, 'deliverable.pdf'); toast(`Saved ${r.name}: copy ${r.copyId}. The download is logged.`) }
     catch (e) { toast(e.message, true) } finally { setBusy(false) }
   }}>{label}</Btn></div>
+}
+
+function PriceBreakdown({ m }) {
+  const [q, setQ] = useState(null)
+  useEffect(() => { api(`/milestones/${m.id}/quote`).then(setQ).catch(() => setQ(null)) }, [m.id, m.amount])
+  if (!q?.paid) return null
+  return (
+    <details className="card" style={{ background: 'var(--sunk)' }}>
+      <summary className="row" style={{ cursor: 'pointer', gap: 6 }}><ReceiptText size={15} /><b>Where {inr(q.amount)} goes</b>
+        <span className="small muted">before any money is locked</span></summary>
+      <div className="tbl" style={{ marginTop: 8 }}><table><tbody>
+        {q.lines.map(l => <tr key={l.label}><td>{l.label}<div className="small muted">{l.explanation}</div></td><td className="num">{inr(l.amount)}</td></tr>)}
+        <tr><td><b>Total</b></td><td className="num"><b>{inr(q.amount)}</b></td></tr>
+      </tbody></table></div>
+      <div className="small muted" style={{ marginTop: 6 }}>{q.note} If the sponsor cancels after work is submitted, {q.kill_fee_pct}% is paid to the team as a kill fee. Silence for {q.acceptance_window_hours} h after submission counts as acceptance.</div>
+    </details>
+  )
+}
+
+function CancelSprint({ m, p, funded, run, busy }) {
+  const [open, setOpen] = useState(false)
+  const [reason, setReason] = useState('')
+  const pct = p.charter?.terms?.kill_fee_pct ?? 50
+  if (!open) return <div><Btn kind="small" icon={Ban} onClick={() => setOpen(true)}>Cancel this sprint</Btn></div>
+  return (
+    <div className="card stack" style={{ borderColor: 'var(--warn)' }}>
+      <b>Cancel {m.title}?</b>
+      <span className="small muted">{funded
+        ? `If the team has already submitted work, ${pct}% of ${inr(m.amount)} is paid to them as a kill fee and the rest comes back to you. With no work yet, you get everything back.`
+        : 'No money is involved. The team keeps the rights to anything they submitted.'} You do not receive the work from a cancelled sprint.</span>
+      <textarea className="input" aria-label="Reason for cancelling" placeholder="Why are you cancelling? The team sees this. (at least 10 characters)" value={reason} onChange={e => setReason(e.target.value)} />
+      <div className="row"><Btn kind="primary" icon={Ban} busy={busy} as="sponsor" disabled={reason.trim().length < 10}
+        onClick={() => run(() => api(`/milestones/${m.id}/cancel`, { method: 'POST', body: { reason } }),
+          r => r.kill_fee ? `Sprint cancelled. ${inr(r.kill_fee)} kill fee paid to the team, ${inr(r.refunded)} refunded.` : 'Sprint cancelled.' + (r.refunded ? ` ${inr(r.refunded)} refunded.` : ''))}>Confirm cancellation</Btn>
+        <Btn kind="small" onClick={() => setOpen(false)}>Keep the sprint</Btn></div>
+    </div>
+  )
+}
+
+function PeerRating({ m, p, me, contribs }) {
+  const { tick } = useApp()
+  const [run, busy] = useAction()
+  const mates = p.team.filter(t => t.kind === 'student' && t.status === 'selected' && t.user_id !== me.id)
+  const [shares, setShares] = useState(() => Object.fromEntries(mates.map(t => [t.user_id, Math.floor(100 / Math.max(mates.length, 1))])))
+  const [state, setState] = useState(null)
+  useEffect(() => { api(`/milestones/${m.id}/peer-ratings`).then(setState).catch(() => {}) }, [m.id, tick])
+  if (!mates.length) return null
+  const total = Object.values(shares).reduce((a, b) => a + Number(b || 0), 0)
+  return (
+    <details className="card" style={{ background: 'var(--sunk)' }} open={!state?.submitted && contribs.length > 0}>
+      <summary className="row" style={{ cursor: 'pointer', gap: 6 }}><Users size={15} /><b>Rate your teammates' share</b>
+        <span className="small muted">{state?.submitted ? 'submitted; you can change it until review' : 'private to the expert lead'}</span></summary>
+      <div className="stack" style={{ marginTop: 8 }}>
+        <span className="small muted">Split 100 points between your teammates by how much each did this sprint. Only the expert sees averages, never who gave what. It informs, but does not replace, the expert's blind review.</span>
+        {mates.map(t => <div key={t.user_id} className="row"><label htmlFor={`pr-${m.id}-${t.user_id}`} style={{ minWidth: 140 }}>{t.name}</label>
+          <input id={`pr-${m.id}-${t.user_id}`} className="input" style={{ width: 80 }} type="number" min="0" max="100" value={shares[t.user_id]}
+            onChange={e => setShares({ ...shares, [t.user_id]: e.target.value })} /></div>)}
+        <div className="row"><Btn kind="small" icon={Check} busy={busy} disabled={Math.abs(total - 100) > 1}
+          onClick={() => run(() => api(`/milestones/${m.id}/peer-ratings`, { method: 'POST', body: { shares: Object.fromEntries(Object.entries(shares).map(([k, v]) => [k, Number(v)])) } }), 'Peer rating saved')}>
+          Save rating</Btn><span className="small muted">Total {total}</span></div>
+      </div>
+    </details>
+  )
+}
+
+function PeerSummary({ m }) {
+  const { tick } = useApp()
+  const [s, setS] = useState(null)
+  useEffect(() => { api(`/milestones/${m.id}/peer-ratings`).then(setS).catch(() => setS(null)) }, [m.id, tick])
+  if (!s?.students) return null
+  return (
+    <div className="stack" style={{ gap: 6, marginTop: 10 }}>
+      <b className="small row" style={{ gap: 6 }}><Users size={14} />What teammates report (averages only)</b>
+      <div className="tbl"><table><tbody>{s.students.map(x => <tr key={x.user_id}><td>{x.name}</td>
+        <td className="num">{x.average_share == null ? 'no ratings' : `${x.average_share}% from ${x.raters}`}</td></tr>)}</tbody></table></div>
+      {s.missing.length > 0 && <span className="small muted">Not rated yet by: {s.missing.join(', ')}</span>}
+      {s.flags.map(f => <Alert key={f} tone="warn" title="Check before weighting">{f}</Alert>)}
+      <span className="small muted">{s.note}</span>
+    </div>
+  )
 }

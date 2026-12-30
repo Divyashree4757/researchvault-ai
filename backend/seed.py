@@ -56,6 +56,9 @@ def default_terms(model: str, budget: int, targets: list, sensitivity: str = "co
         "ai_policy": ai_policy(sensitivity),
         "negative_results": "Exploration sprints accept a well-documented negative result as a valid deliverable",
         "acceptance_window_hours": 72,
+        "kill_fee_pct": 50,
+        "cancellation": "If the sponsor cancels a funded sprint after work was submitted, 50% of its escrow is paid to the team as a kill fee "
+                        "and the rest is refunded; cancelled work stays with its authors",
         "exit": "Members who leave keep credit for accepted work and are paid pro-rata, by reviewed impact, for the sprint they leave in",
         "disputes": "Rejection must name a failed target; team may revise twice or dispute; the admin mediates and decides from ledger evidence",
         "clawback": "If accepted work is later found copied or fabricated, its credit is revoked and that person's payment for the sprint is clawed back; corrections are new ledger entries",

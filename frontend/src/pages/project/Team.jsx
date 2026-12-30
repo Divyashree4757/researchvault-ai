@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react'
-import { Sparkles, Users, Check, Bot, FileText, UserCheck, X, HelpCircle, ShieldCheck, ShieldAlert } from 'lucide-react'
+import { Sparkles, Users, Check, Bot, FileText, UserCheck, X, HelpCircle, ShieldCheck, ShieldAlert, Send } from 'lucide-react'
 import { api, inr, isPaid } from '../../api.js'
 import { useApp, Btn, Pill, useAction, Alert, Why } from '../../ui.jsx'
 import { openResume, ResumeInsights } from '../Profile.jsx'
+import { LinkBox } from '../Access.jsx'
 
 const ST = { recommended: ['Recommended', 'ok'], not_recommended: ['Not recommended', ''], blocked: ['Blocked: conflict', 'bad'],
   selected: ['Selected', 'navy'], not_selected: ['Not selected', ''], applied: ['Applied', ''], exited: ['Exited', 'warn'], proposed: ['Awaiting expert review', 'warn'] }
@@ -24,6 +25,7 @@ export default function Team({ p, me }) {
 
   return (
     <div className="stack" style={{ gap: 16 }}>
+      {sponsor && <InviteToProject p={p} />}
       <div className="card stack">
         <h3><Bot size={16} />1. Scoping agent <small>owner: sponsor · proposes, never decides</small></h3>
         {sponsor && !started && <div className="row">
@@ -156,6 +158,25 @@ function ExpertReview({ p, me, run, busy }) {
               </div>)}
           </div>)
       })}
+    </div>
+  )
+}
+
+// Sponsor invites a student or expert straight to this project; they arrive as applicants.
+function InviteToProject({ p }) {
+  const [run, busy] = useAction()
+  const [f, setF] = useState({ role: 'student', email: '' })
+  const [link, setLink] = useState(null)
+  return (
+    <div className="card stack">
+      <h3><Send size={16} />Invite someone to this project <small>they join as an applicant; the expert still approves</small></h3>
+      <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+        <select className="input" aria-label="Role" value={f.role} onChange={e => setF({ ...f, role: e.target.value })} style={{ width: 'auto' }}>
+          <option value="student">Student</option><option value="expert">Expert</option></select>
+        <input className="input" aria-label="Email (optional)" placeholder="Email (optional)" value={f.email} onChange={e => setF({ ...f, email: e.target.value })} style={{ flex: 1, minWidth: 180 }} />
+        <Btn kind="primary" icon={Send} busy={busy} onClick={() => run(() => api('/invites', { method: 'POST', body: { ...f, project_id: p.id } }), 'Invite link ready: copy it and send it', setLink)}>Create invite link</Btn>
+      </div>
+      {link && <LinkBox link={link.link} note={`Works once, until ${link.expires_at}.`} />}
     </div>
   )
 }
