@@ -16,7 +16,7 @@ This project uses **ECC (Everything Claude Code)** by Affaan Mustafa (MIT, githu
 ```bash
 # backend (from backend/)
 pip install -r requirements-dev.txt
-python -m pytest -q --cov=. --cov-fail-under=80   # 176 tests, about 95 s
+python -m pytest -q --cov=. --cov-fail-under=80   # 185 tests, about 40 s (light password hashing inside tests only)
 python -m pyflakes *.py tests/*.py ../tools/*.py
 DEMO_MODE=1 uvicorn main:app --port 8000
 

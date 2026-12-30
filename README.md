@@ -193,7 +193,7 @@ This is a working prototype, not a commercial product. Passing tests does not ma
 | --- | --- | --- |
 | Login sessions | Done: HttpOnly, SameSite=Lax cookie (Secure over HTTPS) with a double-submit CSRF check | Server-side session list to sign out one device |
 | API access | Done: no other website allowed unless listed in `CORS_ORIGINS` | – |
-| Page security | Done: Content-Security-Policy (scripts only from the site), HSTS over HTTPS, no framing | Self-host the Google fonts to drop the last outside source |
+| Page security | Done: Content-Security-Policy allowing only this site (fonts are bundled, nothing loads from Google), HSTS over HTTPS, no framing | – |
 | Passwords | Done: Argon2id (19 MiB, 2 passes); old PBKDF2 hashes are upgraded at the next login | – |
 | Payments and escrow | Simulated | Compliant payment provider and a licensed escrow partner |
 | Database | SQLite; old unsigned ledger entries show as broken | PostgreSQL and a one-time signed migration |

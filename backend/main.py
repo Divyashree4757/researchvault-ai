@@ -71,11 +71,11 @@ if CORS_ORIGINS:
                        allow_methods=["GET", "POST", "PUT", "DELETE"],
                        allow_headers=["Content-Type", "Authorization", "X-CSRF-Token", "X-RV-Client"])
 
-# Content-Security-Policy: scripts only from this site (no inline scripts, no eval); styles from this site plus
-# Google Fonts; React's style props are set through the DOM, which CSP allows.
+# Content-Security-Policy: everything from this site only. Scripts with no inline code and no eval; the fonts are
+# bundled with the app; React's style props are set through the DOM, which CSP allows.
 CSP = "; ".join([
-    "default-src 'self'", "script-src 'self'", "style-src 'self' https://fonts.googleapis.com",
-    "font-src 'self' https://fonts.gstatic.com data:", "img-src 'self' data: blob:", "connect-src 'self'",
+    "default-src 'self'", "script-src 'self'", "style-src 'self'",
+    "font-src 'self' data:", "img-src 'self' data: blob:", "connect-src 'self'",
     "object-src 'none'", "base-uri 'self'", "form-action 'self'", "frame-ancestors 'none'",
 ])
 

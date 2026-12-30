@@ -58,7 +58,20 @@ DEMO_PASSWORD = "demo1234"
 
 # Argon2id with the OWASP minimum settings (19 MiB memory, 2 passes, 1 lane): about 50 ms per check, and far
 # harder to brute-force on GPUs than PBKDF2. Stored as argon2id$m$t$p$salt$hash.
-ARGON_M, ARGON_T, ARGON_P = 19 * 1024, 2, 1
+STRONG_ARGON = (19 * 1024, 2, 1)
+TEST_ARGON = (1024, 1, 1)
+
+
+def _argon_settings():
+    """The test suite logs in hundreds of times, so it uses light settings. That needs BOTH the variable set by
+    tests/conftest.py AND pytest running in this process: an environment variable alone can never weaken a server."""
+    import sys
+    if os.environ.get("RV_LIGHT_HASH_FOR_TESTS") == "1" and "pytest" in sys.modules:
+        return TEST_ARGON
+    return STRONG_ARGON
+
+
+ARGON_M, ARGON_T, ARGON_P = _argon_settings()
 
 
 def _argon(password: str, salt: bytes, m=ARGON_M, t=ARGON_T, p=ARGON_P) -> bytes:

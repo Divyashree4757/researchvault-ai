@@ -90,6 +90,7 @@ def test_security_headers_and_csp(client):
     for part in ("default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'"):
         assert part in csp
     assert "'unsafe-eval'" not in csp and "script-src 'self'" in csp
+    assert "googleapis" not in csp and "gstatic" not in csp  # fonts are bundled; nothing loads from other sites
     assert r.headers["x-content-type-options"] == "nosniff"
     assert "strict-transport-security" not in {k.lower() for k in r.headers}
     https = client.get("/api/health", headers={"X-Forwarded-Proto": "https"})
@@ -104,6 +105,17 @@ def test_new_passwords_use_argon2id():
     assert auth.check_password("correct horse battery", h)
     assert not auth.check_password("wrong", h)
     assert auth.hash_password("same") != auth.hash_password("same")
+
+
+def test_light_test_hashing_never_reaches_a_real_server():
+    """The variable alone, without pytest in the process, must leave the strong settings in place."""
+    import subprocess
+    import sys
+    env = {**os.environ, "RV_LIGHT_HASH_FOR_TESTS": "1"}
+    out = subprocess.run([sys.executable, "-c", "import auth; print(auth.ARGON_M, auth.ARGON_T)"],
+                         cwd=os.path.dirname(auth.__file__), env=env, capture_output=True, text=True, timeout=60)
+    assert out.stdout.split() == [str(auth.STRONG_ARGON[0]), str(auth.STRONG_ARGON[1])], out.stderr
+    assert auth.STRONG_ARGON == (19 * 1024, 2, 1)
 
 
 def test_old_pbkdf2_hashes_still_work_and_are_upgraded_on_login(client):

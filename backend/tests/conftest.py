@@ -15,6 +15,7 @@ os.environ["LEDGER_KEY"] = "11" * 32          # fixed Ed25519 seed for tests onl
 os.environ["RV_SECRET"] = "test-secret-" + "x" * 40
 os.environ["DEMO_MODE"] = "1"
 os.environ["GEMINI_API_KEY"] = ""
+os.environ["RV_LIGHT_HASH_FOR_TESTS"] = "1"   # light Argon2id in tests only (see auth._argon_settings)
 
 BACKEND = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BACKEND)
