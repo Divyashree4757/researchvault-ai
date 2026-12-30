@@ -79,6 +79,7 @@ def test_demo_mode_is_off_unless_switched_on(tmp_path):
     import sys
     env = {k: v for k, v in os.environ.items() if k != "DEMO_MODE"}
     env["RV_DB_PATH"] = str(tmp_path / "fresh.db")
+    env["RV_ENV_FILE"] = str(tmp_path / "no.env")       # ignore any backend/.env on this machine (it may say DEMO_MODE=1)
     code = "import main; print(main.DEMO_MODE)"
     out = subprocess.run([sys.executable, "-c", code], cwd=os.path.dirname(main.__file__), env=env,
                          capture_output=True, text=True, timeout=120)

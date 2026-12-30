@@ -17,7 +17,8 @@ from typing import Dict, List, Optional
 
 
 def _load_env():
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    # RV_ENV_FILE points at another settings file (the tests use it to start without your backend/.env).
+    path = os.environ.get("RV_ENV_FILE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     if os.path.exists(path):
         for line in open(path, encoding="utf-8"):
             line = line.strip()
